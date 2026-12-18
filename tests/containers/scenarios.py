@@ -175,7 +175,10 @@ def test_lifecycle(installed: Path, tmp_path: Path) -> None:
     run("uma", "self-remove", error="Remove all registered applications first")
     run("uma", "up", installed)
     assert check_running("1.0") == pid
-    assert request_api("diag")["updated_at"] is None
+    unchanged = request_api("diag")
+    assert unchanged["updated_at"] is None
+    assert unchanged["operations"][0]["stage"] == "pkg_validate"
+    assert unchanged["operations"][0]["result"] == {"version_new": None, "error": None, "msg": None}
 
     (APP / ".env.local").write_text("REPORT_MODE=local\n")
     token = (APP / "generated/token").stat().st_ino
@@ -194,11 +197,11 @@ def test_lifecycle(installed: Path, tmp_path: Path) -> None:
 
     run("uma", "up", installed, error="Downgrade refused")
     diag = json.loads(run("uma", "diag", "reports"))
-    assert diag["version"] == "2.0"
+    assert diag["version_installed"] == "2.0"
     assert diag["updated_at"] == updated_at
-    assert diag["units"]["reports.service"] == {"active": True, "enabled": True}
+    assert diag["units"]["reports.service"] == {"state": "active", "enabled": True}
     assert diag["operations"][0]["status"] == "failed"
-    assert diag["operations"][0]["error"] == "update_downgrade_refused"
+    assert diag["operations"][0]["result"]["error"] == "update_downgrade_refused"
 
     run("uma", "down", "reports", answer="y\n")
     assert not APP.exists() and not REGISTRY.exists() and not UNIT.exists()
@@ -220,22 +223,25 @@ def test_lifecycle(installed: Path, tmp_path: Path) -> None:
 
 def test_services(installed: Path) -> None:
     wheel = create_wheel(installed.parent, "1.0", units={
-        "reports-job.service": "[Service]\nUser=reports\nType=oneshot\nExecStart=/usr/bin/touch /opt/reports/state/triggered\n",
+        "reports-job.service": (
+            "[Service]\nUser=reports\nType=oneshot\n"
+            "ExecStart=/usr/bin/touch /opt/reports/state/triggered\nExecStartPost=/usr/bin/false\n"
+        ),
         "reports-job.timer": "[Timer]\nOnActiveSec=1d\n[Install]\nWantedBy=timers.target\n",
         "reports-job.path": "[Path]\nPathExists=/opt/reports/state/input\n[Install]\nWantedBy=paths.target\n",
         "reports-job.socket": "[Socket]\nListenStream=/run/reports-job.sock\n[Install]\nWantedBy=sockets.target\n",
     })
-    run("uma", "up", wheel, answer="y\n")
+    run("uma", "up", wheel, answer="y\n", timeout=120)
     check_running("1.0")
     run("systemctl", "disable", "reports.service")
     initial = json.loads(run("uma", "diag", "reports"))["units"]
     assert not initial["reports.service"]["enabled"]
-    assert not initial["reports-job.service"]["active"]
-    assert all(initial[f"reports-job.{suffix}"]["active"] for suffix in ("timer", "path", "socket"))
+    assert initial["reports-job.service"]["state"] == "inactive"
+    assert all(initial[f"reports-job.{suffix}"]["state"] == "active" for suffix in ("timer", "path", "socket"))
 
     run("uma", "stop", "reports")
     stopped = request_api("diag")["units"]
-    assert stopped == {name: {**unit, "active": False} for name, unit in initial.items()}
+    assert stopped == {name: {**unit, "state": "inactive"} for name, unit in initial.items()}
     assert (APP / "state/bootstrap").read_text() == "1.0"
 
     run("uma", "start", "reports")
@@ -248,6 +254,9 @@ def test_services(installed: Path) -> None:
     assert request_api("diag")["units"] == initial
     assert not (APP / "state/triggered").exists()
 
+    run("systemctl", "start", "reports-job.service", error="reports-job.service")
+    assert request_api("diag")["units"]["reports-job.service"]["state"] == "failed"
+
 def test_recovery(installed: Path, tmp_path: Path) -> None:
     run("uma", "up", installed, answer="y\n")
     pid = check_running("1.0")
@@ -256,17 +265,17 @@ def test_recovery(installed: Path, tmp_path: Path) -> None:
     run("uma", "up", rejected, error="Action check failed")
     assert check_running("1.0") == pid
     assert not (APP / "releases/2.0").exists()
-    assert not json.loads(run("uma", "diag", "reports"))["recovery_required"]
+    assert "operation_recovery_required" not in json.loads(run("uma", "diag", "reports"))["restrictions"]["update"]
 
     broken = create_wheel(tmp_path, "3.0", hooks="update: {before: true, after: fail}\n")
     run("uma", "up", broken, error="Action after failed")
 
     diag = json.loads(run("uma", "diag", "reports"))
     assert (APP / "state/before").read_text() == "3.0"
-    assert diag["recovery_required"]
-    assert diag["operations"][0]["stage"] == "after"
-    assert diag["operations"][0]["error"] == "operation_hook_failed"
-    assert not diag["units"]["reports.service"]["active"]
+    assert "operation_recovery_required" in diag["restrictions"]["update"]
+    assert diag["operations"][0]["stage"] == "hook_after"
+    assert diag["operations"][0]["result"]["error"] == "operation_hook_failed"
+    assert diag["units"]["reports.service"]["state"] == "inactive"
     run("uma", "start", "reports", error="Manual recovery required")
     run("uma", "restart", "reports", error="Manual recovery required")
     run("uma", "up", installed, error="Manual recovery required")
@@ -299,13 +308,13 @@ def test_api(installed: Path, tmp_path: Path) -> None:
     check_running("1.0")
     diag = request_api("diag")
     assert diag == json.loads(run("uma", "diag", "reports"))
-    assert diag["source"] == "local" and diag["source_url"] is None
+    assert diag["source_type"] == "local" and diag["source_url"] is None
     assert "index" not in diag
-    assert diag["capabilities"] == {"update": False}
-    assert diag["operations"][0]["error"] is None
+    assert diag["restrictions"] == {"update": ["source_not_configured"]}
+    assert diag["operations"][0]["result"] == {"version_new": "1.0", "error": None, "msg": None}
     assert request_api("unknown")["error"] == "request_invalid"
     missing_index = {
-        "error": "source_not_configured", "msg": "Local installation requires a wheel",
+        "id": None, "error": "source_not_configured", "msg": "Local installation requires a wheel",
     }
     assert request_api("update", check_only=True) == missing_index
     assert request_api("update") == missing_index
@@ -317,8 +326,9 @@ def test_api(installed: Path, tmp_path: Path) -> None:
 
     (REGISTRY / "local.yml").write_text("update: []\n")
     assert request_api("update")["error"] == "update_invalid_policy"
+    assert set(request_api("diag")["restrictions"]["update"]) == {"update_invalid_policy", "source_not_configured"}
     (REGISTRY / "local.yml").write_text("update: false\n")
-    disabled = {"error": "update_disabled", "msg": "Updates disabled by administrator"}
+    disabled = {"id": None, "error": "update_disabled", "msg": "Updates disabled by administrator"}
     assert request_api("update") == disabled
     assert request_api("update", check_only=True) == disabled
     assert request_api("diag")["operations"] == diag["operations"]
@@ -326,8 +336,8 @@ def test_api(installed: Path, tmp_path: Path) -> None:
     run("systemctl", "disable", "--now", "reports.service")
     run("uma", "up", create_wheel(tmp_path, "2.0"))
     diag = request_api("diag")
-    assert diag["version"] == "2.0"
-    assert diag["units"]["reports.service"] == {"active": False, "enabled": False}
+    assert diag["version_installed"] == "2.0"
+    assert diag["units"]["reports.service"] == {"state": "inactive", "enabled": False}
 
 def test_sources(installed: Path, tmp_path: Path) -> None:
     local = REGISTRY / "local.yml"
@@ -342,15 +352,17 @@ def test_sources(installed: Path, tmp_path: Path) -> None:
 
     run("uma", "up", wheel, answer="y\n")
     diag = request_api("diag")
-    assert diag["source"] == "pypi" and diag["source_url"] == "https://mirror.example/simple/"
+    assert diag["source_type"] == "pypi" and diag["source_url"] == "https://mirror.example/simple/"
     assert "index" not in diag
-    assert not diag["capabilities"]["update"]
+    assert diag["restrictions"]["update"] == ["update_disabled"]
     assert request_api("update")["error"] == "update_disabled"
 
     local.unlink()
-    assert request_api("diag")["source_change_pending"]
+    assert request_api("diag")["restrictions"]["update"] == ["update_approval_required"]
     run("uma", "up", "reports", answer="n\n", error="Cancelled")
-    assert request_api("diag")["operations"][0]["error"] == "operation_cancelled"
+    cancelled = request_api("diag")["operations"][0]
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["result"] == {"version_new": None, "error": None, "msg": None}
     assert request_api("diag")["source_url"] == diag["source_url"]
     newer = create_wheel(tmp_path, "3.0", hooks="sources: {pypi: https://vendor.example/simple/}\n")
     run("uma", "up", newer, answer="y\n")
@@ -379,33 +391,35 @@ def test_index(installed: Path, tmp_path: Path) -> None:
         run("uma", "up", f"pypi:{index}reports==1.0", answer="y\n")
         pid = check_running("1.0")
         check = wait_for_operation(request_api("update", check_only=True)["id"])["operations"][0]
-        assert check["action"] == "update_check" and check["status"] == "completed"
-        assert check["result"] == {"available": True, "version": "2.0"}
+        assert check["action"] == "update_check" and check["status"] == "success"
+        assert check["result"] == {"version_new": "2.0", "error": None, "msg": None}
 
         rejected = wait_for_operation(request_api("update")["id"])
         assert rejected["updated_at"] is None
         failed = rejected["operations"][0]
-        assert failed["status"] == "failed" and "Administrative approval required" in failed["msg"]
-        assert failed["error"] == "update_approval_required"
+        assert failed["status"] == "failed" and "Administrative approval required" in failed["result"]["msg"]
+        assert failed["result"]["error"] == "update_approval_required"
         assert rejected["source_url"] == index and check_running("1.0") == pid
 
         local.write_text("sources: {pypi: https://pending.invalid/simple/}\n")
-        assert not request_api("diag")["capabilities"]["update"]
+        assert request_api("diag")["restrictions"]["update"] == ["update_approval_required"]
         pending = request_api("update", check_only=True)
         assert pending["error"] == "update_approval_required" and "Source change" in pending["msg"]
         assert request_api("update") == pending
 
         local.write_text(f"sources:\n  pypi: {index}\n")
         accepted = request_api("update")
-        assert accepted["accepted"] is True
+        assert accepted == {"id": accepted["id"], "error": None, "msg": None}
         diag = wait_for_operation(accepted["id"])
-        assert diag["operations"][0]["status"] == "completed", diag
-        assert diag["operations"][0]["error"] is None
+        assert diag["operations"][0]["status"] == "success", diag
+        assert diag["operations"][0]["result"] == {"version_new": "2.0", "error": None, "msg": None}
+        assert diag["operations"][0]["stage"] == "svc_start"
+        assert not diag["restrictions"]["update"]
         assert diag["source_url"] == index
         check_running("2.0")
         assert diag["updated_at"] is not None
         check = wait_for_operation(request_api("update", check_only=True)["id"])["operations"][0]
-        assert check["result"] == {"available": False, "version": "2.0"}
+        assert check["result"] == {"version_new": None, "error": None, "msg": None}
         assert request_api("diag")["updated_at"] == diag["updated_at"]
 
 def test_index_auth(installed: Path, tmp_path: Path) -> None:
@@ -420,37 +434,40 @@ def test_index_auth(installed: Path, tmp_path: Path) -> None:
 
         try:
             accepted = request_api("update", check_only=True)
-            assert accepted["accepted"] is True
-            pending = request_api("diag")["operations"][0]
+            assert accepted == {"id": accepted["id"], "error": None, "msg": None}
+            diag = request_api("diag")
+            assert diag["restrictions"]["update"] == ["operation_in_progress"]
+            pending = diag["operations"][0]
             assert pending["id"] == accepted["id"] and pending["status"] == "running"
-            assert pending["action"] == "update_check" and "result" not in pending
+            assert pending["action"] == "update_check" and pending["stage"] == "src_check"
+            assert pending["result"] == {"version_new": None, "error": None, "msg": None}
             assert request_api("update")["error"] == "operation_in_progress"
 
         finally:
             gate.set()
 
         checked = wait_for_operation(accepted["id"])
-        assert checked["operations"][0]["result"] == {"available": True, "version": "2.0"}
-        assert checked["version"] == "1.0" and checked["updated_at"] is None
+        assert checked["operations"][0]["result"] == {"version_new": "2.0", "error": None, "msg": None}
+        assert checked["version_installed"] == "1.0" and checked["updated_at"] is None
         assert check_running("1.0") == pid
 
         rejected = wait_for_operation(request_api("update")["id"])
         failed = rejected["operations"][0]
-        assert failed["status"] == "failed" and failed["error"] == "uma_version_mismatch"
-        assert "999.0.0" in failed["msg"] and "uma self-update" in failed["msg"]
+        assert failed["status"] == "failed" and failed["result"]["error"] == "uma_version_mismatch"
+        assert "999.0.0" in failed["result"]["msg"] and "uma self-update" in failed["result"]["msg"]
         assert rejected["updated_at"] is None and check_running("1.0") == pid
         assert request_api("diag")["operations"][0] == failed
 
         incoming.write_bytes(b"corrupted")
         failed = wait_for_operation(request_api("update")["id"])["operations"][0]
-        assert failed["stage"] == "download" and failed["error"] == "download_checksum_mismatch"
+        assert failed["stage"] == "pkg_download" and failed["result"]["error"] == "download_checksum_mismatch"
         incoming.unlink()
         failed = wait_for_operation(request_api("update")["id"])["operations"][0]
-        assert failed["error"] == "download_failed"
+        assert failed["result"]["error"] == "download_failed"
 
         Path("/opt/uma/.netrc").unlink()
         failure = wait_for_operation(request_api("update", check_only=True)["id"])["operations"][0]
-        assert failure["status"] == "failed" and "result" not in failure
-        assert failure["error"] == "source_unavailable" and "Private PyPI download failed" in failure["msg"]
+        assert failure["status"] == "failed" and failure["result"]["version_new"] is None
+        assert failure["result"]["error"] == "source_unavailable" and "Private PyPI download failed" in failure["result"]["msg"]
         failed = wait_for_operation(request_api("update")["id"])["operations"][0]
-        assert failed["error"] == failure["error"]
+        assert failed["result"]["error"] == failure["result"]["error"]

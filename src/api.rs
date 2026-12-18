@@ -15,7 +15,7 @@ use crate::files::{APPS, secure_directory};
 use crate::manifest::{Local, validate_name};
 use crate::reason::{Reason, WithReason};
 use crate::state::{Origin, State};
-use crate::system::inspect;
+use crate::system::unit_status;
 
 #[derive(Debug, PartialEq)]
 pub enum Request {
@@ -96,30 +96,43 @@ fn describe(name: &str) -> Result<Value> {
     let running = state.operations.first().is_some_and(|item| item.status == "running");
     let mut units = serde_json::Map::new();
     for unit in &state.units {
-        let description = match inspect(unit) {
-            Ok(status) => json!(status),
-            Err(_) => json!({"status":"unavailable"}),
+        let description = match unit_status(unit) {
+            Ok((state, enabled)) => json!({"state": state, "enabled": enabled}),
+            Err(_) => json!({"state": "unavailable", "enabled": null}),
         };
         units.insert(unit.clone(), description);
     }
-    let policy = Local::load(&directory).and_then(|local| {
-        let changed = state.version.is_some() && !running &&
-            state.proposed_source(&directory, &local)? != state.source;
-        Ok((local.update, changed))
-    });
-    let policy_error = policy.is_err();
-    let (enabled, changed) = policy.unwrap_or_default();
-    let index = state.source.index();
-    Ok(json!({
-        "name": name, "version": state.version, "updated_at": state.updated_at,
-        "distribution": state.distribution,
-        "source": if index.is_some() { "pypi" } else { "local" }, "source_url": index,
-        "units": units, "operations": state.operations,
-        "recovery_required": state.recovery_required && !running,
-        "policy_error": policy_error, "source_change_pending": changed,
-        "capabilities": {
-            "update": enabled && !changed && index.is_some() && !state.recovery_required && !running
+    let mut restrictions = Vec::new();
+    match Local::load(&directory) {
+        Err(_) => restrictions.push(Reason::UpdateInvalidPolicy),
+        Ok(local) => {
+            if !local.update {
+                restrictions.push(Reason::UpdateDisabled);
+            }
+            if state.version.is_some() && !running {
+                match state.proposed_source(&directory, &local) {
+                    Ok(source) if source != state.source => restrictions.push(Reason::UpdateApprovalRequired),
+                    Err(_) => restrictions.push(Reason::UpdateInvalidPolicy),
+                    _ => (),
+                }
+            }
         }
+    }
+    let index = state.source.index();
+    if index.is_none() {
+        restrictions.push(Reason::SourceNotConfigured);
+    }
+    if running {
+        restrictions.push(Reason::OperationInProgress);
+    } else if state.recovery_required {
+        restrictions.push(Reason::OperationRecoveryRequired);
+    }
+    Ok(json!({
+        "name": name, "version_installed": state.version, "updated_at": state.updated_at,
+        "distribution": state.distribution,
+        "source_type": if index.is_some() { "pypi" } else { "local" }, "source_url": index,
+        "units": units, "operations": state.operations,
+        "restrictions": {"update": restrictions}
     }))
 }
 
@@ -200,7 +213,7 @@ fn dispatch(name: &str, stream: &UnixStream) -> Result<(Value, Option<Work>)> {
     } else {
         (deployment.begin_update(Origin::Api)?, Work::Update(deployment))
     };
-    Ok((json!({"accepted":true,"id":id}), Some(work)))
+    Ok((json!({"id": id, "error": null, "msg": null}), Some(work)))
 }
 
 fn load_update_policy(directory: &Path) -> Result<Local> {
@@ -214,7 +227,7 @@ pub fn serve(name: &str, stream: UnixStream) -> Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let (reply, work) = match dispatch(name, &stream) {
         Ok(result) => result,
-        Err(error) => return send(&stream, &json!({"error":Reason::from_error(&error), "msg":error.to_string()})),
+        Err(error) => return send(&stream, &json!({"id": null, "error": Reason::from_error(&error), "msg": error.to_string()})),
     };
     let delivery = send(&stream, &reply);
     drop(stream);

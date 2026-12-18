@@ -189,8 +189,8 @@ fn keeps_ten_operations_per_action_and_blocks_unconfirmed_recovery() -> Result<(
         state.finish(None)?;
     }
     let id = state.begin(Origin::Api, "update", None)?;
-    assert_eq!(state.operations[0].error, None);
-    assert_eq!(state.operations[0].msg, None);
+    assert_eq!(state.operations[0].result.error, None);
+    assert_eq!(state.operations[0].result.msg, None);
     let busy = state.begin(Origin::Api, "update", None).unwrap_err();
     assert_eq!(Reason::from_error(&busy), Reason::OperationInProgress);
     state.recovery_required = true;
@@ -201,21 +201,42 @@ fn keeps_ten_operations_per_action_and_blocks_unconfirmed_recovery() -> Result<(
     assert_eq!(loaded.operations.len(), 21);
     assert_eq!(loaded.operations[0].id, id);
     assert_eq!(loaded.operations[0].origin, Origin::Api);
-    assert_eq!(loaded.operations[0].error, Some(Reason::OperationInterrupted));
+    assert_eq!(loaded.operations[0].result.error, Some(Reason::OperationInterrupted));
     let failure = serde_json::to_value(&loaded.operations[0])?;
-    assert_eq!(failure["error"], "operation_interrupted");
-    assert_eq!(failure["msg"], "Interrupted");
-    assert!(failure.get("reason").is_none());
-    assert_eq!(loaded.operations[1].error, None);
-    assert_eq!(loaded.operations[1].msg, None);
+    assert_eq!(failure["status"], "failed");
+    assert_eq!(failure["stage"], "pkg_download");
+    assert!(failure["started_at"].as_str().is_some_and(|time| time.ends_with('Z')));
+    assert_eq!(failure["result"], serde_json::json!({
+        "version_new": null, "error": "operation_interrupted", "msg": "Interrupted"
+    }));
+    assert_eq!(loaded.operations[1].status, "success");
+    assert_eq!(loaded.operations[1].result.error, None);
+    assert_eq!(loaded.operations[1].result.msg, None);
     let saved_checks: Vec<_> = loaded.operations.iter().filter(|item| item.action == "update_check")
         .map(|item| item.id).collect();
     assert_eq!(saved_checks, checks.into_iter().rev().take(10).collect::<Vec<_>>());
-    assert_eq!(loaded.operations[19].target, Some("3".parse()?));
+    assert_eq!(loaded.operations[19].result.version_new, Some("3".parse()?));
     assert_eq!(loaded.operations[20].id, install);
     let blocked = loaded.begin(Origin::Api, "update", None).unwrap_err();
     assert_eq!(Reason::from_error(&blocked), Reason::OperationRecoveryRequired);
     assert_eq!(serde_json::to_value(Reason::from_error(&blocked))?, "operation_recovery_required");
+    Ok(())
+}
+
+#[test]
+fn distinguishes_unchanged_versions_and_cancellation_from_failure() -> Result<()> {
+    let mut state = State { version: Some("1.9".parse()?), ..State::default() };
+    state.begin(Origin::Cli, "update", Some("1.9.0".parse()?))?;
+    state.finish(None)?;
+    assert_eq!(state.operations[0].status, "success");
+    assert_eq!(state.operations[0].result.version_new, None);
+
+    state.begin(Origin::Cli, "update", Some("1.10".parse()?))?;
+    state.finish(Some((Reason::OperationCancelled, "Cancelled")))?;
+    let cancelled = serde_json::to_value(&state.operations[0])?;
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["stage"], "pkg_validate");
+    assert_eq!(cancelled["result"], serde_json::json!({"version_new":"1.10","error":null,"msg":null}));
     Ok(())
 }
 
@@ -266,17 +287,17 @@ fn preserves_the_recovery_boundary_across_switch_and_restart() -> Result<()> {
     use upmyapp::state::Stage;
 
     let directory = tempfile::tempdir()?;
-    for stage in [Stage::Bootstrap, Stage::Before, Stage::After, Stage::Start, Stage::Remove] {
+    for stage in [Stage::HookBootstrap, Stage::HookBefore, Stage::HookAfter, Stage::SvcStart, Stage::PkgRemove] {
         let mut state = State::default();
         state.begin(Origin::Cli, "update", None)?;
-        state.enter(directory.path(), Stage::Stop)?;
+        state.enter(directory.path(), Stage::SvcStop)?;
         assert!(!State::load(directory.path())?.recovery_required);
         assert!(state.begin(Origin::Api, "update", None).is_err());
 
         state.enter(directory.path(), stage)?;
         let mut interrupted = State::load(directory.path())?;
         assert!(interrupted.recovery_required);
-        interrupted.enter(directory.path(), Stage::Switch)?;
+        interrupted.enter(directory.path(), Stage::VerSwap)?;
         assert!(State::load(directory.path())?.recovery_required);
     }
     Ok(())

@@ -125,19 +125,23 @@ pub struct UnitState {
     pub enabled: bool,
 }
 
-pub(crate) fn inspect(name: &str) -> Result<UnitState> {
+/// Diagnostics also report transient states that are unsafe to checkpoint.
+pub(crate) fn unit_status(name: &str) -> Result<(String, bool)> {
     let result = command("/usr/bin/systemctl")
         .args(["show", "-p", "ActiveState,UnitFileState,LoadState", name]).output()?;
     ensure!(result.status.success(), "Cannot inspect {name}");
     let description = std::str::from_utf8(&result.stdout)?;
     let fields: BTreeMap<_, _> = description.lines().filter_map(|line| line.split_once('=')).collect();
     ensure!(fields.get("LoadState") == Some(&"loaded"), "Unit {name} is unavailable");
-    ensure!(matches!(fields.get("ActiveState"), Some(&"active" | &"inactive" | &"failed")),
-        "Unit {name} is changing state");
-    Ok(UnitState {
-        active: fields.get("ActiveState") == Some(&"active"),
-        enabled: matches!(fields.get("UnitFileState"), Some(&"enabled" | &"enabled-runtime")),
-    })
+    let state = fields.get("ActiveState").context("Missing unit state")?;
+    let enabled = matches!(fields.get("UnitFileState"), Some(&"enabled" | &"enabled-runtime"));
+    Ok((state.to_string(), enabled))
+}
+
+pub(crate) fn inspect(name: &str) -> Result<UnitState> {
+    let (state, enabled) = unit_status(name)?;
+    ensure!(matches!(state.as_str(), "active" | "inactive" | "failed"), "Unit {name} is changing state");
+    Ok(UnitState { active: state == "active", enabled })
 }
 
 pub(crate) fn stop_units(units: &[String]) -> Result<()> {

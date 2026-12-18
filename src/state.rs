@@ -31,40 +31,37 @@ pub enum Origin {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
-    Download,
-    Validate,
-    Unchanged,
-    Prepare,
-    InstallWheel,
-    Check,
-    Stop,
-    Bootstrap,
-    Before,
-    Switch,
-    After,
-    Start,
-    Remove,
+    SrcCheck,
+    PkgDownload,
+    PkgValidate,
+    EnvPrepare,
+    PkgInstall,
+    HookCheck,
+    SvcStop,
+    HookBootstrap,
+    HookBefore,
+    VerSwap,
+    HookAfter,
+    SvcStart,
+    PkgRemove,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CheckResult {
-    pub available: bool,
-    pub version: Version,
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct OperationResult {
+    pub version_new: Option<Version>,
+    pub error: Option<Reason>,
+    pub msg: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Operation {
     pub id: Uuid,
-    pub dt: String,
+    pub started_at: String,
     pub origin: Origin,
     pub action: String,
     pub status: String,
     pub stage: Stage,
-    pub target: Option<Version>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<CheckResult>,
-    pub error: Option<Reason>,
-    pub msg: Option<String>,
+    pub result: OperationResult,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
@@ -128,15 +125,20 @@ impl State {
         let id = Uuid::new_v4();
         self.operations.insert(0, Operation {
             id,
-            dt: format_utc_now(),
+            started_at: format_utc_now(),
             origin,
             action: action.to_owned(),
             status: "running".into(),
-            stage: Stage::Prepare,
-            target,
-            result: None,
-            error: None,
-            msg: None,
+            stage: match action {
+                "update_check" => Stage::SrcCheck,
+                "update" if target.is_none() => Stage::PkgDownload,
+                "remove" => Stage::PkgRemove,
+                _ => Stage::PkgValidate,
+            },
+            result: OperationResult {
+                version_new: target.filter(|version| self.version.as_ref().is_none_or(|installed| version > installed)),
+                ..OperationResult::default()
+            },
         });
         let mut count = 0;
         self.operations.retain(|entry| {
@@ -154,7 +156,7 @@ impl State {
     pub fn enter(&mut self, directory: &Path, stage: Stage) -> Result<()> {
         self.operation()?.stage = stage;
         self.recovery_required |= matches!(stage,
-            Stage::Bootstrap | Stage::Before | Stage::After | Stage::Start | Stage::Remove);
+            Stage::HookBootstrap | Stage::HookBefore | Stage::HookAfter | Stage::SvcStart | Stage::PkgRemove);
         self.save(directory)
     }
 
@@ -165,8 +167,15 @@ impl State {
     /// Record the error code together with the diagnostic, or neither on success.
     pub fn finish(&mut self, failure: Option<(Reason, &str)>) -> Result<()> {
         let operation = self.operation()?;
-        operation.status = if failure.is_some() { "failed" } else { "completed" }.into();
-        (operation.error, operation.msg) = failure.map(|(code, msg)| (code, msg.to_owned())).unzip();
+        operation.status = match failure {
+            None => "success",
+            Some((Reason::OperationCancelled, _)) => "cancelled",
+            Some((reason, message)) => {
+                operation.result.error = Some(reason);
+                operation.result.msg = Some(message.to_owned());
+                "failed"
+            }
+        }.into();
         Ok(())
     }
 }

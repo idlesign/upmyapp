@@ -1,22 +1,22 @@
 # Troubleshoot an update
 
 Run `uma diag myapp`. In `operations`, find the latest `update` or `update_check`.
-Check its `status`, `stage`, [`error`](../020_developers/030_api.md#failure-codes)
-and `msg`.
+Check its `status`, `stage`, [`result.error`](../020_developers/030_api.md#failure-codes)
+and `result.msg`.
 
 ## Why can't I update `myapp` from its web interface?
 
-Check whether `myapp` supports in-app updates. If it does,
-look for these fields in `uma diag myapp`:
+Check `restrictions.update` in `uma diag myapp`. An empty list means UMA
+allows update requests.
 
-| Diagnostic field | What to do |
+| Restriction | What to do |
 |---|---|
-| `recovery_required: true` | Follow the [manual recovery procedure](#manual-recovery). |
-| `status: running` in the latest operation | Wait for it to finish. |
-| `policy_error: true` | Check the YAML, owner and permissions of `local.yml`. |
-| `source_change_pending: true` | Review the new index and confirm it with `uma up myapp`. |
-| `source_url: null` | Supply a newer package or [configure an index](020_administration.md#choose-an-update-source). |
-| `capabilities.update: false` | Check the conditions above and whether the administrator set `update: false`. |
+| `operation_recovery_required` | Follow the [manual recovery procedure](#manual-recovery). |
+| `operation_in_progress` | Wait for the current operation to finish. |
+| `update_invalid_policy` | Check `local.yml`, its permissions and the installed manifest. |
+| `update_approval_required` | Review the new index and confirm it with `uma up myapp`. |
+| `source_not_configured` | Supply a newer package or [configure an index](020_administration.md#choose-an-update-source). |
+| `update_disabled` | Check `update: false` in `local.yml`. |
 
 ## What failed?
 
@@ -31,7 +31,7 @@ look for these fields in `uma diag myapp`:
 ## Manual recovery
 
 !!! warning
-    If `recovery_required` is true, do not force the old release to start.
+    Do not force the old release to start.
     The new version may have changed the data format.
 
 UMA blocks updates and removal. Back up `/opt/myapp/`, `/opt/uma/apps/myapp/`

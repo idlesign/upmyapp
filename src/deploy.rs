@@ -12,7 +12,7 @@ use crate::manifest::{Local, Manifest, validate_name};
 use crate::reason::{Reason, WithReason};
 use crate::resources::{prepare_env, write_env};
 use crate::source::{Source, Target, Wheel, pypi};
-use crate::state::{CheckResult, Checkpoint, Origin, Stage, State, write_atomic};
+use crate::state::{Checkpoint, Origin, Stage, State, write_atomic};
 use crate::system::{Layout, command, control, enable_units, inspect, run_hook, start_units, stop_units};
 use crate::uv::install_uv;
 
@@ -133,14 +133,14 @@ impl Deployment {
 
     pub(crate) fn begin_update(&mut self, origin: Origin) -> Result<Uuid> {
         let id = self.state.begin(origin, "update", None)?;
-        self.state.enter(&self.directory, Stage::Download)?;
+        self.state.save(&self.directory)?;
         Ok(id)
     }
 
     pub(crate) fn begin_check(&mut self) -> Result<Uuid> {
         ensure!(self.state.version.is_some(), "Incomplete installation");
         let id = self.state.begin(Origin::Api, "update_check", None)?;
-        self.state.enter(&self.directory, Stage::Check)?;
+        self.state.save(&self.directory)?;
         Ok(id)
     }
 
@@ -150,8 +150,9 @@ impl Deployment {
         let installed = self.state.version.as_ref().context("Incomplete installation")?;
         match pypi::latest(index, &self.state.distribution) {
             Ok(version) => {
-                let available = version > *installed;
-                self.state.operation()?.result = Some(CheckResult { available, version });
+                if version > *installed {
+                    self.state.operation()?.result.version_new = Some(version);
+                }
                 self.state.finish(None)?;
                 self.state.save(&self.directory)
             }
@@ -243,16 +244,19 @@ impl Deployment {
 
     fn apply(&mut self, wheel: Wheel, approved: &Source, approval: &mut dyn Approval) -> Result<()> {
         ensure!(wheel.manifest.name == self.name, Reason::PackageInvalidManifest.error("Manifest application name changed"));
-        self.state.operation()?.target = Some(wheel.version.clone());
         let previous = self.state.version.clone();
+        let operation = self.state.operation()?;
+        operation.stage = Stage::PkgValidate;
+        if previous.as_ref().is_none_or(|installed| wheel.version > *installed) {
+            operation.result.version_new = Some(wheel.version.clone());
+        }
         let local = Local::load(&self.directory)?;
         let source = wheel.origin.resolve(local.sources.as_ref(), wheel.manifest.sources.as_ref());
         if !self.state.needs_installation(&wheel.distribution, &source, &wheel.version)? {
-            self.state.enter(&self.directory, Stage::Unchanged)?;
             self.state.finish(None)?;
             return self.state.save(&self.directory);
         }
-        self.state.enter(&self.directory, Stage::Validate)?;
+        self.state.save(&self.directory)?;
         let selected_by = if local.sources.is_some() {
             "local.yml"
         } else if wheel.manifest.sources.is_some() {
@@ -270,13 +274,13 @@ impl Deployment {
         let layout = Layout::build(&wheel.manifest, &wheel.resources).with_reason(Reason::PackageInvalidManifest)?;
         self.reserve(layout.files.keys().cloned())?;
         self.preflight(&wheel, &layout, &summary, approval)?;
-        self.state.enter(&self.directory, Stage::Prepare)?;
+        self.state.enter(&self.directory, Stage::EnvPrepare)?;
         let index = source.index().cloned().unwrap_or_default();
         install_uv(&index).with_reason(Reason::PackageInstallFailed)?;
         let release = self.release(&wheel.version);
         create_directory(&self.app.join("releases"), 0o755)?;
         ensure!(!release.try_exists()?, "Release directory is already occupied");
-        self.state.enter(&self.directory, Stage::InstallWheel)?;
+        self.state.enter(&self.directory, Stage::PkgInstall)?;
         wheel.prepare(Path::new("/opt/uma/bin/uv"), Path::new("/opt/uma/python"), &release, &index)
             .with_reason(Reason::PackageInstallFailed)?;
         for (name, component) in &wheel.manifest.components {
@@ -298,26 +302,26 @@ impl Deployment {
         write_env(&env, &prepare_env(&wheel, &self.app, gid)?, gid)?;
         let hooks = &wheel.manifest.update;
         if previous.is_some() {
-            self.state.enter(&self.directory, Stage::Check)?;
+            self.state.enter(&self.directory, Stage::HookCheck)?;
             if let Some(check) = &hooks.check {
                 run_hook(&self.name, &release, &env, "check", check)?;
             }
         }
         self.checkpoint(&layout)?;
-        self.state.enter(&self.directory, Stage::Stop)?;
+        self.state.enter(&self.directory, Stage::SvcStop)?;
         write_atomic(&self.app.join(".blocked"), b"", 0o600)?;
         stop_units(&self.state.units).with_reason(Reason::OperationServiceFailed)?;
         if previous.is_some() {
             if let Some(before) = &hooks.before {
-                self.state.enter(&self.directory, Stage::Before)?;
+                self.state.enter(&self.directory, Stage::HookBefore)?;
                 run_hook(&self.name, &release, &env, "before", before)?;
             }
         } else if let Some(bootstrap) = &wheel.manifest.bootstrap {
-            self.state.enter(&self.directory, Stage::Bootstrap)?;
+            self.state.enter(&self.directory, Stage::HookBootstrap)?;
             run_hook(&self.name, &release, &env, "bootstrap", bootstrap)?;
         }
 
-        self.state.enter(&self.directory, Stage::Switch)?;
+        self.state.enter(&self.directory, Stage::VerSwap)?;
         self.install_files(&layout)?;
         fs::rename(&env, self.app.join("generated/.env"))?;
         switch_release(&self.app, &wheel.version.to_string())?;
@@ -325,14 +329,14 @@ impl Deployment {
             wheel.resources.get("uma.yml").context("Missing uma.yml")?, 0o600)?;
         if previous.is_some() {
             if let Some(after) = &hooks.after {
-                self.state.enter(&self.directory, Stage::After)?;
+                self.state.enter(&self.directory, Stage::HookAfter)?;
                 run_hook(&self.name, &release, &self.app.join("generated/.env"), "after", after)?;
             }
         }
         let units = self.state.checkpoint.as_ref().context("Missing checkpoint")?.units.clone();
         enable_units(&layout.units, &units).with_reason(Reason::OperationServiceFailed)?;
         control(&["enable", "--now", &self.socket()]).with_reason(Reason::OperationServiceFailed)?;
-        self.state.enter(&self.directory, Stage::Start)?;
+        self.state.enter(&self.directory, Stage::SvcStart)?;
         remove_file(&self.app.join(".blocked"))?;
         start_units(&layout.units, &units).with_reason(Reason::OperationServiceFailed)?;
 
@@ -472,8 +476,8 @@ impl Deployment {
             self.clean_backup()?;
             remove_file(&self.app.join("generated/.candidate"))?;
             if let Some(target) = self.state.operations.first()
-                .filter(|operation| !matches!(operation.stage, Stage::Prepare | Stage::Validate | Stage::Download | Stage::Unchanged))
-                .and_then(|operation| operation.target.as_ref()) {
+                .filter(|operation| !matches!(operation.stage, Stage::EnvPrepare | Stage::PkgValidate | Stage::PkgDownload))
+                .and_then(|operation| operation.result.version_new.as_ref()) {
                 if self.state.version.as_ref().is_none_or(|version| target > version)
                     && self.release(target).try_exists()? {
                     fs::remove_dir_all(self.release(target))?;
@@ -579,7 +583,7 @@ pub fn down(name: &str, approval: &mut dyn Approval) -> Result<()> {
     let release = state.version.as_ref().map(|version| app.join("releases").join(version.to_string()));
     let socket = format!("uma-{name}.socket");
     state.begin(Origin::Cli, "remove", None)?;
-    state.enter(directory, Stage::Remove)?;
+    state.enter(directory, Stage::PkgRemove)?;
     let result: Result<()> = (|| {
         if let Some(release) = release {
             let manifest = Manifest::parse(&fs::read(directory.join("uma.yml"))?)?;
