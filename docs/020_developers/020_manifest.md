@@ -80,7 +80,7 @@ Return a nonzero exit code to report failure.
 
 | Hook | When it runs |
 |---|---|
-| `bootstrap` | Once on first installation, before services start. Can prompt in a terminal. |
+| `bootstrap` | Once on first installation, after [restoring any backup](../010_users_and_administrators/010_applications.md#restore-a-backup-on-a-new-installation) and before services start. Can prompt in a terminal. |
 | `update.check` | From the new release while old services still run. Validate without changing shared data. |
 | `update.before` | From the new release after services stop, before switching `current`. |
 | `update.after` | After switching `current`, before restarting services. Run migrations here. |

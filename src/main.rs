@@ -8,11 +8,13 @@ use anyhow::{Result, bail, ensure};
 use nix::sys::stat::{Mode, umask};
 use nix::unistd::Uid;
 
-use upmyapp::deploy::{self, Approval, ServiceAction};
+use upmyapp::deploy::{self, Approval, Restore, ServiceAction};
 use upmyapp::{Reason, api, maintenance, source::Target};
 
 const HELP: &str = "Usage:
-  uma up <pypi:distribution[==version] | pypi:https://host/simple/distribution[==version] | file.whl | application>
+  uma up <pypi:distribution[==version] | pypi:https://host/simple/distribution[==version] | file.whl>
+         [--restore-state /directory] [--restore-env /file] (new installations only)
+  uma up <application>
   uma stop <application>
   uma start <application>
   uma restart <application>
@@ -40,6 +42,7 @@ fn run() -> Result<()> {
         .map(|value| value.into_string().map_err(|_| anyhow::anyhow!("Expected UTF-8 arguments")))
         .collect::<Result<Vec<_>>>()?;
     let parts: Vec<_> = arguments.iter().map(String::as_str).collect();
+    let mut restore = Restore::default();
     match parts.as_slice() {
         [] | ["--help" | "-h"] => {
             println!("UMA is a lightweight upstaller for self-hosted applications.\n\n{HELP}");
@@ -54,8 +57,22 @@ fn run() -> Result<()> {
             println!("Validation passed.");
             return Ok(());
         }
-        ["up", target] => {
-            target.parse::<Target>()?;
+        ["up", target, options @ ..] => {
+            let target = target.parse::<Target>()?;
+            ensure!(options.is_empty() || !matches!(target, Target::Registered(_)),
+                "Restore options require a new installation");
+            for pair in options.chunks(2) {
+                let [option, path] = pair else { bail!("Missing path for {}", pair[0]) };
+                let slot = match *option {
+                    "--restore-state" => &mut restore.state,
+                    "--restore-env" => &mut restore.env,
+                    _ => bail!("{HELP}"),
+                };
+                ensure!(slot.is_none(), "Duplicate option: {option}");
+                let path = Path::new(path);
+                ensure!(path.is_absolute(), "{option} requires an absolute path");
+                *slot = Some(path);
+            }
         }
         ["diag"] | ["diag", _] => {
             if let Some(name) = parts.get(1) {
@@ -82,7 +99,7 @@ fn run() -> Result<()> {
     }
     maintenance::verify_installation()?;
     match parts.as_slice() {
-        ["up", target] => deploy::up(target.parse()?, &mut Terminal)?,
+        ["up", target, ..] => deploy::up(target.parse()?, restore, &mut Terminal)?,
         ["stop", name] => deploy::manage_services(name, ServiceAction::Stop)?,
         ["start", name] => deploy::manage_services(name, ServiceAction::Start)?,
         ["restart", name] => deploy::manage_services(name, ServiceAction::Restart)?,

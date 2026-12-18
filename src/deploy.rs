@@ -4,17 +4,20 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use nix::unistd::{Gid, Group, Uid, User, chown};
+use nix::unistd::{Gid, Group, Uid, User};
 use uuid::Uuid;
 
 use crate::files::{APPS, create_directory, digest, lock, remove_file, secure_directory, switch_release};
 use crate::manifest::{Local, Manifest, validate_name};
 use crate::reason::{Reason, WithReason};
 use crate::resources::{prepare_env, write_env};
+use crate::restore::Backup;
 use crate::source::{Source, Target, Wheel, pypi};
 use crate::state::{Checkpoint, Origin, Stage, State, write_atomic};
 use crate::system::{Layout, command, control, enable_units, inspect, run_hook, start_units, stop_units};
 use crate::uv::install_uv;
+
+pub use crate::restore::Restore;
 
 /// Interactive installs report system changes; API requests always refuse them.
 pub trait Approval {
@@ -54,18 +57,14 @@ pub(crate) fn account(name: &str) -> Result<(Uid, Gid)> {
     Ok((user.uid, user.gid))
 }
 
-fn create_account(app: &Path, name: &str) -> Result<()> {
+fn create_account(app: &Path, name: &str) -> Result<(Uid, Gid)> {
     ensure!(User::from_name(name)?.is_none() && Group::from_name(name)?.is_none(),
         "Service account or group already exists");
     let status = command("/usr/sbin/useradd")
         .args(["--system", "--user-group", "--no-create-home", "--shell", "/usr/sbin/nologin", "--home-dir"])
         .arg(app.join("state")).arg(name).output()?;
     ensure!(status.status.success(), "Cannot create service account");
-    let (uid, gid) = account(name)?;
-    let data = app.join("state");
-    create_directory(&data, 0o700)?;
-    chown(&data, Some(uid), Some(gid))?;
-    Ok(())
+    account(name)
 }
 
 impl Deployment {
@@ -177,7 +176,7 @@ impl Deployment {
             let target = Target::PyPi {
                 package: self.state.distribution.clone(), version: None, index: index.clone(),
             };
-            self.apply(Wheel::load(&target)?, &proposed, approval)
+            self.apply(Wheel::load(&target)?, &proposed, Backup::default(), approval)
         })();
         self.finalize(result)
     }
@@ -242,7 +241,7 @@ impl Deployment {
         Ok(())
     }
 
-    fn apply(&mut self, wheel: Wheel, approved: &Source, approval: &mut dyn Approval) -> Result<()> {
+    fn apply(&mut self, wheel: Wheel, approved: &Source, backup: Backup, approval: &mut dyn Approval) -> Result<()> {
         ensure!(wheel.manifest.name == self.name, Reason::PackageInvalidManifest.error("Manifest application name changed"));
         let previous = self.state.version.clone();
         let operation = self.state.operation()?;
@@ -291,9 +290,10 @@ impl Deployment {
             }
         }
         if previous.is_none() {
-            create_account(&self.app, &self.name)?;
-            self.state.account_uid = Some(account(&self.name)?.0.as_raw());
+            let (uid, gid) = create_account(&self.app, &self.name)?;
+            self.state.account_uid = Some(uid.as_raw());
             self.state.save(&self.directory)?;
+            backup.initialize(&self.app, uid, gid)?;
             symlink("current/bin", self.app.join("bin"))?;
         }
         let (uid, gid) = account(&self.name)?;
@@ -509,17 +509,25 @@ fn remove_api_socket(name: &str) -> Result<()> {
 }
 
 /// Install an explicit wheel or update an existing application from its registered source.
-pub fn up(target: Target, approval: &mut dyn Approval) -> Result<()> {
+pub fn up(target: Target, restore: Restore<'_>, approval: &mut dyn Approval) -> Result<()> {
     let wheel = match &target {
         Target::Registered(name) => {
+            ensure!(!restore.requested(), "Restore options require a new installation");
             let mut deployment = Deployment::open(name)?;
             deployment.begin_update(Origin::Cli)?;
             return deployment.update(approval);
         }
         Target::PyPi { .. } | Target::Local(_) => Wheel::load(&target)?,
     };
-    let mut deployment = Deployment::acquire(&wheel.manifest.name, true)?;
+    let mut deployment = if restore.requested() {
+        let deployment = Deployment::lock_application(&wheel.manifest.name, true)?;
+        ensure!(deployment.state.version.is_none(), "Restore options require a new installation");
+        deployment
+    } else {
+        Deployment::acquire(&wheel.manifest.name, true)?
+    };
     let new = deployment.state.version.is_none();
+    let backup = restore.open(&deployment.app)?;
     if new {
         ensure!(deployment.state.operations.is_empty(), "Incomplete installation requires inspection");
         ensure!(User::from_name(&deployment.name)?.is_none() && Group::from_name(&deployment.name)?.is_none(),
@@ -531,7 +539,7 @@ pub fn up(target: Target, approval: &mut dyn Approval) -> Result<()> {
     deployment.state.begin(Origin::Cli, if new { "install" } else { "update" }, Some(wheel.version.clone()))?;
     deployment.state.save(&deployment.directory)?;
     let approved = deployment.state.source.clone();
-    let result = deployment.apply(wheel, &approved, approval);
+    let result = deployment.apply(wheel, &approved, backup, approval);
     deployment.finalize(result)
 }
 

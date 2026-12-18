@@ -10,6 +10,7 @@ mod reason;
 pub use reason::Reason;
 mod files;
 mod resources;
+mod restore;
 mod uv;
 pub mod system;
 pub mod deploy;

@@ -1,6 +1,7 @@
 import errno
 import fcntl
 import json
+import os
 import pwd
 import re
 import shutil
@@ -160,6 +161,66 @@ esac
     assert calls.read_text().splitlines() == [primary, fallback]
     assert run(executable, "--version").startswith("uv 0.13.16")
     check_running("1.0")
+
+def test_restore(installed: Path, tmp_path: Path) -> None:
+    backup = Path("/backup")
+    backup.mkdir(mode=0o700)
+    source = backup / "snapshot"
+    ledger = source / "data/ledger"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text("original")
+    env = backup / "settings"
+    env.write_text("REPORT_MODE=restored\n")
+    command = ["uma", "up", installed]
+
+    run(*command, "--restore-env", tmp_path / "settings", error="Unprotected directory")
+    env.chmod(0o666)
+    run(*command, "--restore-env", env, error="not be writable by group or others")
+    env.chmod(0o600)
+    old_uid = 65534
+    os.chown(env, old_uid, old_uid)
+    run(*command, "--restore-env", env, error="owned by root")
+    os.chown(env, 0, 0)
+    os.chown(source, old_uid, old_uid)
+    source.chmod(0o770)
+    run(*command, "--restore-state", source, error="not be writable by group or others")
+    source.chmod(0o700)
+    os.chown(ledger, 65533, 65533)
+    run(*command, "--restore-state", source, answer="y\n", error="state directory owner or root")
+    os.chown(ledger, old_uid, old_uid)
+    assert not APP.exists() and not REGISTRY.exists()
+
+    unsafe = source / "unsafe"
+    unsafe.symlink_to(env)
+    run(*command, "--restore-state", source, answer="y\n", error="without following links")
+    assert not APP.exists() and not REGISTRY.exists()
+    unsafe.unlink()
+    os.mkfifo(unsafe)
+    run(*command, "--restore-state", source, answer="y\n", error="regular file")
+    unsafe.unlink()
+    unsafe.hardlink_to(env)
+    run(*command, "--restore-env", env, answer="y\n", error="hard links")
+    unsafe.unlink()
+
+    run(*command, "--restore-env", env, "--restore-state", source, answer="y\n")
+    pid = check_running("1.0", "restored")
+    restored = APP / "state/data/ledger"
+    assert restored.read_text() == "original migrated"
+    assert ledger.read_text() == "original" and ledger.stat().st_uid == old_uid
+    assert source.stat().st_uid == old_uid and ledger.parent.stat().st_uid == 0
+    assert restored.stat().st_uid == pwd.getpwnam("reports").pw_uid
+    assert restored.stat().st_mode & 0o777 == 0o600
+    local = APP / ".env.local"
+    assert local.read_bytes() == env.read_bytes()
+    assert local.stat().st_uid == 0 and local.stat().st_mode & 0o777 == 0o600
+
+    before = run("uma", "diag", "reports")
+    run(*command, "--restore-state", source, error="new installation")
+    run("uma", "up", create_wheel(tmp_path, "2.0"), "--restore-env", env, error="new installation")
+    assert check_running("1.0", "restored") == pid
+    assert run("uma", "diag", "reports") == before
+    run("uma", "down", "reports", answer="y\n")
+    assert ledger.read_text() == "original" and env.read_text() == "REPORT_MODE=restored\n"
 
 def test_lifecycle(installed: Path, tmp_path: Path) -> None:
     version = json.loads(run("uma", "diag"))["uma"]

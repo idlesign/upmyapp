@@ -12,7 +12,8 @@ Replace `myapp` with the name from `uma diag`. Both files survive updates.
 
 ## Override application settings
 
-Edit `/opt/myapp/.env.local` as root using the variables supported by `myapp`:
+Keep `/opt/myapp/.env.local` owned by `root` with permissions `0600`.
+Set the variables supported by `myapp`:
 
 ```dotenv
 MYAPP_PORT=8443

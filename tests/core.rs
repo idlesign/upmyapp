@@ -264,6 +264,24 @@ fn shows_help_from_unrelated_directory_and_rejects_unknown_commands() -> Result<
 }
 
 #[test]
+fn rejects_invalid_restore_arguments_before_requesting_privileges() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    for (arguments, message) in [
+        (vec!["reports", "--restore-state", "/backup"], "new installation"),
+        (vec!["pypi:reports", "--restore-env"], "Missing path"),
+        (vec!["reports.whl", "--restore-state", "relative"], "absolute path"),
+        (vec!["reports.whl", "--restore-env", "/first", "--restore-env", "/second"], "Duplicate option"),
+        (vec!["reports.whl", "--restore", "/backup"], "Usage:"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_uma"))
+            .current_dir(directory.path()).arg("up").args(arguments).output()?;
+        assert!(!output.status.success());
+        assert!(String::from_utf8(output.stderr)?.contains(message));
+    }
+    Ok(())
+}
+
+#[test]
 fn rejects_downgrades_from_local_wheels_and_pypi() -> Result<()> {
     let state = State {
         version: Some("2.0".parse()?),

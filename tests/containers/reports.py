@@ -31,6 +31,10 @@ def main() -> None:
 
         signal.pause()
 
+    elif action == "bootstrap" and os.environ["REPORT_MODE"] == "restored":
+        data = state / "data/ledger"
+        data.write_text(data.read_text() + " migrated")
+
     elif action == "fail":
         raise SystemExit(1)
 

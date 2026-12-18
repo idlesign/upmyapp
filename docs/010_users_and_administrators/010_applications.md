@@ -18,6 +18,29 @@ The package must include a [UMA manifest](../020_developers/010_integration.md).
 Review the package origin, update source and system files before answering
 `y`.
 
+## Restore a backup on a new installation
+
+Use either option or both on a new installation:
+
+```bash
+uma up pypi:myapp \
+    --restore-state /var/backups/myapp/state \
+    --restore-env /var/backups/myapp/.env.local
+```
+
+Before `bootstrap`, UMA copies the directory contents into `/opt/myapp/state/`
+and the settings file to `/opt/myapp/.env.local`. UMA assigns the copied data
+to the new service account and leaves the originals untouched.
+
+!!! warning
+    Use a trusted snapshot. Check paths and database connections before installation.
+
+    - The source `state` directory can retain its original owner. Everything inside
+      must belong to that owner or `root`.
+    - The settings file and all parent directories of both sources must belong to `root`.
+    - Neither files nor directories may be writable by group or others.
+      Links, special files and nested mounts are not supported.
+
 ## Check the installation
 
 - `uma diag` lists installed applications.
