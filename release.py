@@ -67,7 +67,7 @@ def publish_release(assets: list[Path], *, version: str, commit: str) -> None:
     )
     run_command(
         "gh", "release", "create", tag, "--repo", f"github.com/{REPOSITORY}",
-        "--verify-tag", "--title", f"UMA {version}", "--generate-notes",
+        "--verify-tag", "--latest", "--title", f"UMA {version}", "--generate-notes",
         *(f"{asset.relative_to(ROOT)}" for asset in assets),
     )
 
