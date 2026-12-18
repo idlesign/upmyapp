@@ -11,8 +11,8 @@ use crate::files::{APPS, create_directory, digest, lock, remove_file, secure_dir
 use crate::manifest::{Local, Manifest, validate_name};
 use crate::reason::{Reason, WithReason};
 use crate::resources::{prepare_env, write_env};
-use crate::source::{Source, Target, Wheel};
-use crate::state::{Checkpoint, Origin, Stage, State, write_atomic};
+use crate::source::{Source, Target, Wheel, pypi};
+use crate::state::{CheckResult, Checkpoint, Origin, Stage, State, write_atomic};
 use crate::system::{Layout, command, control, enable_units, inspect, run_hook, start_units, stop_units};
 use crate::uv::install_uv;
 
@@ -135,6 +135,31 @@ impl Deployment {
         let id = self.state.begin(origin, "update", None)?;
         self.state.enter(&self.directory, Stage::Download)?;
         Ok(id)
+    }
+
+    pub(crate) fn begin_check(&mut self) -> Result<Uuid> {
+        ensure!(self.state.version.is_some(), "Incomplete installation");
+        let id = self.state.begin(Origin::Api, "update_check", None)?;
+        self.state.enter(&self.directory, Stage::Check)?;
+        Ok(id)
+    }
+
+    /// Only query the approved source. A check must never prepare or switch releases.
+    pub(crate) fn check_update(&mut self) -> Result<()> {
+        let index = self.state.source.index().context("Missing update source")?;
+        let installed = self.state.version.as_ref().context("Incomplete installation")?;
+        match pypi::latest(index, &self.state.distribution) {
+            Ok(version) => {
+                let available = version > *installed;
+                self.state.operation()?.result = Some(CheckResult { available, version });
+                self.state.finish(None)?;
+                self.state.save(&self.directory)
+            }
+            Err(error) => {
+                self.fail(Reason::from_error(&error), &error.to_string())?;
+                Err(error)
+            }
+        }
     }
 
     /// The caller can acknowledge a durable request before downloading or stopping anything.
@@ -413,6 +438,10 @@ impl Deployment {
     fn fail(&mut self, reason: Reason, message: &str) -> Result<()> {
         if self.state.operations.first().is_none_or(|operation| operation.status != "running") {
             return Ok(());
+        }
+        if self.state.operation()?.action == "update_check" {
+            self.state.finish(Some((reason, message)))?;
+            return self.state.save(&self.directory);
         }
         let mut diagnostic = message.to_owned();
         if let Some(checkpoint) = &self.state.checkpoint {

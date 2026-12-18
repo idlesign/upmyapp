@@ -14,7 +14,6 @@ use crate::deploy::{Approval, Deployment, account};
 use crate::files::{APPS, secure_directory};
 use crate::manifest::{Local, validate_name};
 use crate::reason::{Reason, WithReason};
-use crate::source::pypi::latest;
 use crate::state::{Origin, State};
 use crate::system::inspect;
 
@@ -170,7 +169,12 @@ fn send(mut stream: &UnixStream, response: &Value) -> Result<()> {
     Ok(())
 }
 
-fn dispatch(name: &str, stream: &UnixStream) -> Result<(Value, Option<Deployment>)> {
+enum Work {
+    Check(Deployment),
+    Update(Deployment),
+}
+
+fn dispatch(name: &str, stream: &UnixStream) -> Result<(Value, Option<Work>)> {
     validate_name(name)?;
     let peer = getsockopt(stream, PeerCredentials)?;
     let (uid, _) = account(name)?;
@@ -189,16 +193,14 @@ fn dispatch(name: &str, stream: &UnixStream) -> Result<(Value, Option<Deployment
     let local = load_update_policy(&directory)?;
     ensure!(deployment.state.proposed_source(&directory, &local)? == deployment.state.source,
         Reason::UpdateApprovalRequired.error("Source change requires administrator approval"));
-    let index = deployment.state.source.index()
+    deployment.state.source.index()
         .ok_or_else(|| Reason::SourceNotConfigured.error("Local installation requires a wheel"))?;
-    if request == Request::Check {
-        let installed = deployment.state.version.as_ref().context("Incomplete installation")?;
-        ensure!(!deployment.state.recovery_required, Reason::OperationRecoveryRequired.error("Manual recovery required"));
-        let candidate = latest(index, &deployment.state.distribution)?;
-        return Ok((json!({"available":candidate > *installed, "version":candidate}), None));
-    }
-    let id = deployment.begin_update(Origin::Api)?;
-    Ok((json!({"accepted":true,"id":id}), Some(deployment)))
+    let (id, work) = if request == Request::Check {
+        (deployment.begin_check()?, Work::Check(deployment))
+    } else {
+        (deployment.begin_update(Origin::Api)?, Work::Update(deployment))
+    };
+    Ok((json!({"accepted":true,"id":id}), Some(work)))
 }
 
 fn load_update_policy(directory: &Path) -> Result<Local> {
@@ -207,7 +209,7 @@ fn load_update_policy(directory: &Path) -> Result<Local> {
     Ok(local)
 }
 
-/// One socket-activated process per connection. A lost reply never cancels an accepted update.
+/// One socket-activated process per connection. A lost reply never cancels accepted work.
 pub fn serve(name: &str, stream: UnixStream) -> Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let (reply, work) = match dispatch(name, &stream) {
@@ -216,8 +218,10 @@ pub fn serve(name: &str, stream: UnixStream) -> Result<()> {
     };
     let delivery = send(&stream, &reply);
     drop(stream);
-    if let Some(mut deployment) = work {
-        deployment.update(&mut NoApproval)?;
+    match work {
+        Some(Work::Check(mut deployment)) => deployment.check_update()?,
+        Some(Work::Update(mut deployment)) => deployment.update(&mut NoApproval)?,
+        None => (),
     }
     delivery
 }

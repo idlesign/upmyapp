@@ -15,6 +15,8 @@ use crate::manifest::{Local, Manifest};
 use crate::reason::{Reason, WithReason};
 use crate::source::Source;
 
+const HISTORY_PER_ACTION: usize = 10;
+
 fn format_utc_now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
@@ -45,6 +47,12 @@ pub enum Stage {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CheckResult {
+    pub available: bool,
+    pub version: Version,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Operation {
     pub id: Uuid,
     pub dt: String,
@@ -53,6 +61,8 @@ pub struct Operation {
     pub status: String,
     pub stage: Stage,
     pub target: Option<Version>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<CheckResult>,
     pub error: Option<Reason>,
     pub msg: Option<String>,
 }
@@ -110,7 +120,7 @@ impl State {
         write_atomic(&directory.join("state.json"), &serde_json::to_vec_pretty(self)?, 0o600)
     }
 
-    /// Keep a bounded, newest-first log. A read-only check never calls this.
+    /// Keep one timeline, with an independent history limit for each action.
     pub fn begin(&mut self, origin: Origin, action: &str, target: Option<Version>) -> Result<Uuid> {
         ensure!(!self.recovery_required, Reason::OperationRecoveryRequired.error("Manual recovery required"));
         ensure!(!self.operations.first().is_some_and(|item| item.status == "running"),
@@ -124,10 +134,18 @@ impl State {
             status: "running".into(),
             stage: Stage::Prepare,
             target,
+            result: None,
             error: None,
             msg: None,
         });
-        self.operations.truncate(5);
+        let mut count = 0;
+        self.operations.retain(|entry| {
+            if entry.action != action {
+                return true;
+            }
+            count += 1;
+            count <= HISTORY_PER_ACTION
+        });
         Ok(id)
     }
 

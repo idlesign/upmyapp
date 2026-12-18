@@ -9,6 +9,7 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
+from threading import Event
 from zipfile import ZipFile
 
 import pytest
@@ -187,8 +188,8 @@ def test_lifecycle(installed: Path, tmp_path: Path) -> None:
     updated_at = request_api("diag")["updated_at"]
     datetime.strptime(updated_at, "%Y-%m-%dT%H:%M:%SZ")
 
-    # Push the successful update out of the five-entry history.
-    for _ in range(4):
+    # Push the successful update out of the update history.
+    for _ in range(9):
         run("uma", "up", newer)
 
     run("uma", "up", installed, error="Downgrade refused")
@@ -355,7 +356,7 @@ def test_sources(installed: Path, tmp_path: Path) -> None:
     run("uma", "up", newer, answer="y\n")
     assert request_api("diag")["source_url"] == "https://vendor.example/simple/"
 
-def wait_for_update(operation_id: str) -> dict:
+def wait_for_operation(operation_id: str) -> dict:
     deadline = time.monotonic() + 120
 
     while True:
@@ -377,9 +378,11 @@ def test_index(installed: Path, tmp_path: Path) -> None:
         assert not Path("/opt/uma/.netrc").exists()
         run("uma", "up", f"pypi:{index}reports==1.0", answer="y\n")
         pid = check_running("1.0")
-        assert request_api("update", check_only=True) == {"available": True, "version": "2.0"}
+        check = wait_for_operation(request_api("update", check_only=True)["id"])["operations"][0]
+        assert check["action"] == "update_check" and check["status"] == "completed"
+        assert check["result"] == {"available": True, "version": "2.0"}
 
-        rejected = wait_for_update(request_api("update")["id"])
+        rejected = wait_for_operation(request_api("update")["id"])
         assert rejected["updated_at"] is None
         failed = rejected["operations"][0]
         assert failed["status"] == "failed" and "Administrative approval required" in failed["msg"]
@@ -395,26 +398,43 @@ def test_index(installed: Path, tmp_path: Path) -> None:
         local.write_text(f"sources:\n  pypi: {index}\n")
         accepted = request_api("update")
         assert accepted["accepted"] is True
-        diag = wait_for_update(accepted["id"])
+        diag = wait_for_operation(accepted["id"])
         assert diag["operations"][0]["status"] == "completed", diag
         assert diag["operations"][0]["error"] is None
         assert diag["source_url"] == index
         check_running("2.0")
         assert diag["updated_at"] is not None
-        assert request_api("update", check_only=True)["available"] is False
+        check = wait_for_operation(request_api("update", check_only=True)["id"])["operations"][0]
+        assert check["result"] == {"available": False, "version": "2.0"}
         assert request_api("diag")["updated_at"] == diag["updated_at"]
 
 def test_index_auth(installed: Path, tmp_path: Path) -> None:
     incoming = create_wheel(tmp_path, "2.0", hooks="uma_required: '999.0.0'\nfuture_setting: true\n")
+    gate = Event()
 
-    with serve_index(tmp_path, [incoming], authenticated=True) as index:
+    with serve_index(tmp_path, [incoming], authenticated=True, gate=gate) as index:
         wheel = create_wheel(tmp_path, "1.0", hooks=f"sources:\n  pypi: {index}\n")
         run("uma", "up", wheel, answer="y\n")
         pid = check_running("1.0")
         assert request_api("diag")["source_url"] == index
-        assert request_api("update", check_only=True)["available"] is True
 
-        rejected = wait_for_update(request_api("update")["id"])
+        try:
+            accepted = request_api("update", check_only=True)
+            assert accepted["accepted"] is True
+            pending = request_api("diag")["operations"][0]
+            assert pending["id"] == accepted["id"] and pending["status"] == "running"
+            assert pending["action"] == "update_check" and "result" not in pending
+            assert request_api("update")["error"] == "operation_in_progress"
+
+        finally:
+            gate.set()
+
+        checked = wait_for_operation(accepted["id"])
+        assert checked["operations"][0]["result"] == {"available": True, "version": "2.0"}
+        assert checked["version"] == "1.0" and checked["updated_at"] is None
+        assert check_running("1.0") == pid
+
+        rejected = wait_for_operation(request_api("update")["id"])
         failed = rejected["operations"][0]
         assert failed["status"] == "failed" and failed["error"] == "uma_version_mismatch"
         assert "999.0.0" in failed["msg"] and "uma self-update" in failed["msg"]
@@ -422,14 +442,15 @@ def test_index_auth(installed: Path, tmp_path: Path) -> None:
         assert request_api("diag")["operations"][0] == failed
 
         incoming.write_bytes(b"corrupted")
-        failed = wait_for_update(request_api("update")["id"])["operations"][0]
+        failed = wait_for_operation(request_api("update")["id"])["operations"][0]
         assert failed["stage"] == "download" and failed["error"] == "download_checksum_mismatch"
         incoming.unlink()
-        failed = wait_for_update(request_api("update")["id"])["operations"][0]
+        failed = wait_for_operation(request_api("update")["id"])["operations"][0]
         assert failed["error"] == "download_failed"
 
         Path("/opt/uma/.netrc").unlink()
-        failure = request_api("update", check_only=True)
+        failure = wait_for_operation(request_api("update", check_only=True)["id"])["operations"][0]
+        assert failure["status"] == "failed" and "result" not in failure
         assert failure["error"] == "source_unavailable" and "Private PyPI download failed" in failure["msg"]
-        failed = wait_for_update(request_api("update")["id"])["operations"][0]
+        failed = wait_for_operation(request_api("update")["id"])["operations"][0]
         assert failed["error"] == failure["error"]

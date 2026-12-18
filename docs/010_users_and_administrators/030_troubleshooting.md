@@ -1,8 +1,8 @@
 # Troubleshoot an update
 
-Run `uma diag myapp`. In `operations[0]`, check the latest operation's `status`,
-`stage`, [`error`](../020_developers/030_api.md#failure-codes) and `msg`, then compare `target`
-with the installed `version`.
+Run `uma diag myapp`. In `operations`, find the latest `update` or `update_check`.
+Check its `status`, `stage`, [`error`](../020_developers/030_api.md#failure-codes)
+and `msg`.
 
 ## Why can't I update `myapp` from its web interface?
 

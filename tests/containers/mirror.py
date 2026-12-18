@@ -10,11 +10,13 @@ from contextlib import contextmanager
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socket import socket
-from threading import Thread
+from threading import Event, Thread
 from typing import BinaryIO
 
 @contextmanager
-def serve_index(directory: Path, wheels: list[Path], *, authenticated: bool = False) -> Iterator[str]:
+def serve_index(
+    directory: Path, wheels: list[Path], *, authenticated: bool = False, gate: Event | None = None,
+) -> Iterator[str]:
     """Publish local wheels over HTTPS with optional HTTP Basic authentication."""
 
     if "systemd.unit=uma-tests.service" not in Path("/proc/cmdline").read_text().split():
@@ -59,6 +61,11 @@ def serve_index(directory: Path, wheels: list[Path], *, authenticated: bool = Fa
         def send_head(self) -> BinaryIO | None:
 
             if self.headers.get("Authorization") == expected:
+
+                if gate is not None and not gate.wait(timeout=60):
+                    self.send_error(503)
+                    return None
+
                 return super().send_head()
 
             self.send_response(401)

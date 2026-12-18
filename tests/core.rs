@@ -174,11 +174,18 @@ fn malformed_check_cannot_trigger_update() -> Result<()> {
 }
 
 #[test]
-fn persists_five_operations_and_blocks_unconfirmed_recovery() -> Result<()> {
+fn keeps_ten_operations_per_action_and_blocks_unconfirmed_recovery() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let mut state = State::default();
-    for version in 1..=6 {
+    let install = state.begin(Origin::Cli, "install", None)?;
+    state.finish(None)?;
+    for version in 1..=11 {
         state.begin(Origin::Cli, "update", Some(version.to_string().parse()?))?;
+        state.finish(None)?;
+    }
+    let mut checks = Vec::new();
+    for _ in 0..12 {
+        checks.push(state.begin(Origin::Api, "update_check", None)?);
         state.finish(None)?;
     }
     let id = state.begin(Origin::Api, "update", None)?;
@@ -191,7 +198,7 @@ fn persists_five_operations_and_blocks_unconfirmed_recovery() -> Result<()> {
     state.save(directory.path())?;
 
     let mut loaded = State::load(directory.path())?;
-    assert_eq!(loaded.operations.len(), 5);
+    assert_eq!(loaded.operations.len(), 21);
     assert_eq!(loaded.operations[0].id, id);
     assert_eq!(loaded.operations[0].origin, Origin::Api);
     assert_eq!(loaded.operations[0].error, Some(Reason::OperationInterrupted));
@@ -201,7 +208,11 @@ fn persists_five_operations_and_blocks_unconfirmed_recovery() -> Result<()> {
     assert!(failure.get("reason").is_none());
     assert_eq!(loaded.operations[1].error, None);
     assert_eq!(loaded.operations[1].msg, None);
-    assert_eq!(loaded.operations[4].target, Some("3".parse()?));
+    let saved_checks: Vec<_> = loaded.operations.iter().filter(|item| item.action == "update_check")
+        .map(|item| item.id).collect();
+    assert_eq!(saved_checks, checks.into_iter().rev().take(10).collect::<Vec<_>>());
+    assert_eq!(loaded.operations[19].target, Some("3".parse()?));
+    assert_eq!(loaded.operations[20].id, install);
     let blocked = loaded.begin(Origin::Api, "update", None).unwrap_err();
     assert_eq!(Reason::from_error(&blocked), Reason::OperationRecoveryRequired);
     assert_eq!(serde_json::to_value(Reason::from_error(&blocked))?, "operation_recovery_required");
