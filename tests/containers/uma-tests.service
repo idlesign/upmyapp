@@ -1,0 +1,16 @@
+[Unit]
+Description=UMA container scenarios
+Requires=basic.target dbus.service
+After=basic.target dbus.service
+SuccessAction=poweroff
+FailureAction=poweroff
+
+[Service]
+Type=oneshot
+WorkingDirectory=/tmp
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS0
+TimeoutStartSec=5min
+ExecStart=/usr/bin/pytest -v --color=no --tb=short -m containers /fixture/scenarios.py::test_${UMA_CASE}
+ExecStart=/usr/bin/echo UMA_TESTS_PASSED

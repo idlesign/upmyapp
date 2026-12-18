@@ -1,0 +1,435 @@
+import errno
+import fcntl
+import json
+import pwd
+import re
+import shutil
+import socket
+import subprocess
+import time
+from datetime import datetime
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+from mirror import serve_index
+
+pytestmark = pytest.mark.containers
+APP = Path("/opt/reports")
+REGISTRY = Path("/opt/uma/apps/reports")
+UNIT = Path("/etc/systemd/system/reports.service")
+
+def run(*args: str | Path, answer: str = "", error: str = "", timeout: int = 60) -> str:
+    result = subprocess.run(args, input=answer, text=True, capture_output=True, timeout=timeout)
+
+    if error:
+        assert result.returncode == 1, result
+        assert error in result.stderr, result.stderr
+
+    elif result.returncode:
+        journal = subprocess.check_output(["journalctl", "--no-pager", "-n", "18"], text=True)
+        pytest.fail(f"{result.stderr.splitlines()[-1:]}\n{journal}")
+
+    return result.stdout
+
+def create_wheel(directory: Path, version: str, *, hooks: str = "", units: dict[str, str] | None = None) -> Path:
+    path = directory / f"reports-{version}-py3-none-any.whl"
+    info = f"reports-{version}.dist-info"
+    assets = f"{info}/extra_metadata/uma"
+    manifest = """name: reports
+components:
+  reports:
+    cmd: serve
+"""
+    units = units or {}
+
+    for unit in units:
+
+        if unit.endswith(".service"):
+            manifest += f"  {unit.removesuffix('.service')}: {{}}\n"
+
+    manifest += """generate:
+  token:
+    type: secret
+bootstrap: true
+"""
+
+    with ZipFile(path, "w") as archive:
+        archive.write("/fixture/reports.py", "reports.py")
+        archive.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: reports\nVersion: {version}\nRequires-Python: >=3.12\n\n")
+        archive.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        archive.writestr(f"{info}/entry_points.txt", "[console_scripts]\nreports = reports:main\n")
+        archive.writestr(f"{assets}/uma.yml", manifest + hooks)
+        archive.writestr(f"{assets}/env.template", "REPORT_MODE=default\n")
+
+        for unit, content in units.items():
+            archive.writestr(f"{assets}/services/{unit}", content)
+
+        archive.writestr(f"{info}/RECORD", "".join(f"{name},,\n" for name in [*archive.namelist(), f"{info}/RECORD"]))
+
+    return path
+
+def check_running(version: str, mode: str = "default") -> int:
+    pid = int(run("systemctl", "show", "reports.service", "-p", "MainPID", "--value"))
+    assert pid > 0
+    report = APP / "state/running"
+    deadline = time.monotonic() + 10
+
+    while not report.exists() or json.loads(report.read_text())["pid"] != pid:
+
+        if time.monotonic() > deadline:
+            pytest.fail(run("journalctl", "--no-pager", "-u", "reports.service", "-n", "10"))
+
+        time.sleep(0.1)
+
+    assert json.loads(report.read_text()) == {
+        "pid": pid,
+        "uid": pwd.getpwnam("reports").pw_uid,
+        "version": version,
+        "mode": mode,
+        "socket": "/run/uma/reports.sock",
+    }
+    return pid
+
+@pytest.fixture
+def package(tmp_path: Path) -> Path:
+
+    if "systemd.unit=uma-tests.service" not in Path("/proc/cmdline").read_text().split():
+        pytest.fail("Only run inside the UMA container test system")
+
+    run("sh", "/fixture/install.sh", "/fixture/uma")
+    assert json.loads(run("uma", "diag"))["apps"] == {}
+    return create_wheel(tmp_path, "1.0")
+
+@pytest.fixture
+def installed(package: Path) -> Path:
+    tools = Path("/opt/uma/bin")
+    tools.mkdir()
+    shutil.copy("/fixture/uv-0.13.16", tools)
+    return package
+
+def test_uv(package: Path, tmp_path: Path) -> None:
+    curl = tmp_path / "curl"
+    curl.write_text("""#!/bin/sh
+for url do :; done
+echo "$url" >> /fixture/requests
+case "$url" in
+    https://files.pythonhosted.org/*) cat /fixture/pypi-response 2>/dev/null || exit 7 ;;
+    https://github.com/astral-sh/uv/releases/download/0.13.16/uv-x86_64-unknown-linux-gnu.tar.gz) cat /fixture/github-response ;;
+    *) exit 7 ;;
+esac
+""")
+    curl.chmod(0o755)
+    command = [
+        "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+        f"--property=BindReadOnlyPaths={curl}:/usr/bin/curl", "/usr/local/bin/uma", "up", package,
+    ]
+    calls = Path("/fixture/requests")
+    executable = Path("/opt/uma/bin/uv")
+
+    REGISTRY.mkdir()
+    local = REGISTRY / "local.yml"
+    local.write_text("sources: {pypi: https://mirror.example/simple/}\n")
+    run(*command, answer="y\n", error="Private PyPI download failed")
+    assert calls.read_text().splitlines() == ["https://mirror.example/simple/uv/"]
+    local.unlink()
+    REGISTRY.rmdir()
+
+    calls.write_text("")
+    response = Path("/fixture/pypi-response")
+    response.write_bytes(b"corrupted")
+    run(*command, answer="y\n", error="uv checksum mismatch")
+    primary, = calls.read_text().splitlines()
+    assert primary.startswith("https://files.pythonhosted.org/")
+    assert not executable.exists()
+
+    calls.write_text("")
+    archive = Path("/fixture/github-response")
+    response.rename(archive)
+    run(*command, answer="y\n", error="uv checksum mismatch")
+    repeated, fallback = calls.read_text().splitlines()
+    assert repeated == primary
+    assert fallback.startswith("https://github.com/astral-sh/uv/releases/")
+    assert not executable.exists()
+
+    calls.write_text("")
+    archive.unlink()
+    archive.symlink_to("/fixture/uv.tar.gz")
+    run(*command, answer="y\n", timeout=180)
+    assert calls.read_text().splitlines() == [primary, fallback]
+    assert run(executable, "--version").startswith("uv 0.13.16")
+    check_running("1.0")
+
+def test_lifecycle(installed: Path, tmp_path: Path) -> None:
+    version = json.loads(run("uma", "diag"))["uma"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+\+[0-9]{10}", version)
+    assert run("uma", "--version").strip() == f"uma {version}"
+
+    run("uma", "up", installed, answer="n\n", error="Cancelled")
+    assert not APP.exists() and not REGISTRY.exists()
+
+    run("uma", "up", installed, answer="y\n")
+    pid = check_running("1.0")
+    assert (APP / "state/bootstrap").read_text() == "1.0"
+    run("uma", "self-remove", error="Remove all registered applications first")
+    run("uma", "up", installed)
+    assert check_running("1.0") == pid
+    assert request_api("diag")["updated_at"] is None
+
+    (APP / ".env.local").write_text("REPORT_MODE=local\n")
+    token = (APP / "generated/token").stat().st_ino
+    newer = create_wheel(tmp_path, "2.0", hooks="update: {after: true}\n")
+    run("uma", "up", newer)
+    check_running("2.0", "local")
+    assert (APP / "state/after").read_text() == "2.0"
+    assert (APP / "generated/token").stat().st_ino == token
+    assert not (APP / "releases/1.0").exists()
+    updated_at = request_api("diag")["updated_at"]
+    datetime.strptime(updated_at, "%Y-%m-%dT%H:%M:%SZ")
+
+    # Push the successful update out of the five-entry history.
+    for _ in range(4):
+        run("uma", "up", newer)
+
+    run("uma", "up", installed, error="Downgrade refused")
+    diag = json.loads(run("uma", "diag", "reports"))
+    assert diag["version"] == "2.0"
+    assert diag["updated_at"] == updated_at
+    assert diag["units"]["reports.service"] == {"active": True, "enabled": True}
+    assert diag["operations"][0]["status"] == "failed"
+    assert diag["operations"][0]["error"] == "update_downgrade_refused"
+
+    run("uma", "down", "reports", answer="y\n")
+    assert not APP.exists() and not REGISTRY.exists() and not UNIT.exists()
+    assert json.loads(run("uma", "diag"))["apps"] == {}
+    assert not run("systemctl", "list-units", "--no-legend", "reports.service", "uma-reports.socket").strip()
+    endpoint = Path("/run/uma/reports.sock")
+    leftover = endpoint.exists()
+
+    with socket.socket(socket.AF_UNIX) as connection:
+        assert connection.connect_ex(f"{endpoint}") in (errno.ENOENT, errno.ECONNREFUSED)
+
+    with pytest.raises(KeyError):
+        pwd.getpwnam("reports")
+
+    run("uma", "self-remove", answer="y\n")
+    assert not Path("/opt/uma").exists()
+    assert not Path("/usr/local/bin/uma").is_symlink()
+    assert not leftover, f"uma down left {endpoint}"
+
+def test_services(installed: Path) -> None:
+    wheel = create_wheel(installed.parent, "1.0", units={
+        "reports-job.service": "[Service]\nUser=reports\nType=oneshot\nExecStart=/usr/bin/touch /opt/reports/state/triggered\n",
+        "reports-job.timer": "[Timer]\nOnActiveSec=1d\n[Install]\nWantedBy=timers.target\n",
+        "reports-job.path": "[Path]\nPathExists=/opt/reports/state/input\n[Install]\nWantedBy=paths.target\n",
+        "reports-job.socket": "[Socket]\nListenStream=/run/reports-job.sock\n[Install]\nWantedBy=sockets.target\n",
+    })
+    run("uma", "up", wheel, answer="y\n")
+    check_running("1.0")
+    run("systemctl", "disable", "reports.service")
+    initial = json.loads(run("uma", "diag", "reports"))["units"]
+    assert not initial["reports.service"]["enabled"]
+    assert not initial["reports-job.service"]["active"]
+    assert all(initial[f"reports-job.{suffix}"]["active"] for suffix in ("timer", "path", "socket"))
+
+    run("uma", "stop", "reports")
+    stopped = request_api("diag")["units"]
+    assert stopped == {name: {**unit, "active": False} for name, unit in initial.items()}
+    assert (APP / "state/bootstrap").read_text() == "1.0"
+
+    run("uma", "start", "reports")
+    pid = check_running("1.0")
+    assert request_api("diag")["units"] == initial
+
+    (APP / ".env.local").write_text("REPORT_MODE=local\n")
+    run("uma", "restart", "reports")
+    assert check_running("1.0", "local") != pid
+    assert request_api("diag")["units"] == initial
+    assert not (APP / "state/triggered").exists()
+
+def test_recovery(installed: Path, tmp_path: Path) -> None:
+    run("uma", "up", installed, answer="y\n")
+    pid = check_running("1.0")
+    rejected = create_wheel(tmp_path, "2.0", hooks="update: {check: fail}\n")
+
+    run("uma", "up", rejected, error="Action check failed")
+    assert check_running("1.0") == pid
+    assert not (APP / "releases/2.0").exists()
+    assert not json.loads(run("uma", "diag", "reports"))["recovery_required"]
+
+    broken = create_wheel(tmp_path, "3.0", hooks="update: {before: true, after: fail}\n")
+    run("uma", "up", broken, error="Action after failed")
+
+    diag = json.loads(run("uma", "diag", "reports"))
+    assert (APP / "state/before").read_text() == "3.0"
+    assert diag["recovery_required"]
+    assert diag["operations"][0]["stage"] == "after"
+    assert diag["operations"][0]["error"] == "operation_hook_failed"
+    assert not diag["units"]["reports.service"]["active"]
+    run("uma", "start", "reports", error="Manual recovery required")
+    run("uma", "restart", "reports", error="Manual recovery required")
+    run("uma", "up", installed, error="Manual recovery required")
+    run("uma", "down", "reports", answer="y\n", error="Manual recovery required before removal")
+
+def request_api(action: str, **params: bool) -> dict:
+    client = """
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(15)
+    connection.connect("/run/uma/reports.sock")
+    connection.sendall(sys.stdin.buffer.readline())
+    sys.stdout.buffer.write(connection.makefile("rb").readline())
+"""
+    response = subprocess.check_output(
+        ["python3", "-c", client],
+        user="reports",
+        group="reports",
+        extra_groups=[],
+        input=json.dumps({"action": action, "params": params}) + "\n",
+        text=True,
+        timeout=30,
+    )
+    return json.loads(response)
+
+def test_api(installed: Path, tmp_path: Path) -> None:
+    run("uma", "up", installed, answer="y\n")
+    check_running("1.0")
+    diag = request_api("diag")
+    assert diag == json.loads(run("uma", "diag", "reports"))
+    assert diag["source"] == "local" and diag["source_url"] is None
+    assert "index" not in diag
+    assert diag["capabilities"] == {"update": False}
+    assert diag["operations"][0]["error"] is None
+    assert request_api("unknown")["error"] == "request_invalid"
+    missing_index = {
+        "error": "source_not_configured", "msg": "Local installation requires a wheel",
+    }
+    assert request_api("update", check_only=True) == missing_index
+    assert request_api("update") == missing_index
+
+    with Path("/run/uma/locks/reports").open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert request_api("update")["error"] == "operation_in_progress"
+        run("uma", "stop", "reports", error="Another operation is in progress")
+
+    (REGISTRY / "local.yml").write_text("update: []\n")
+    assert request_api("update")["error"] == "update_invalid_policy"
+    (REGISTRY / "local.yml").write_text("update: false\n")
+    disabled = {"error": "update_disabled", "msg": "Updates disabled by administrator"}
+    assert request_api("update") == disabled
+    assert request_api("update", check_only=True) == disabled
+    assert request_api("diag")["operations"] == diag["operations"]
+
+    run("systemctl", "disable", "--now", "reports.service")
+    run("uma", "up", create_wheel(tmp_path, "2.0"))
+    diag = request_api("diag")
+    assert diag["version"] == "2.0"
+    assert diag["units"]["reports.service"] == {"active": False, "enabled": False}
+
+def test_sources(installed: Path, tmp_path: Path) -> None:
+    local = REGISTRY / "local.yml"
+    REGISTRY.mkdir(parents=True)
+    override = "sources:\n  pypi: https://mirror.example/simple/\nupdate: false\n"
+    local.write_text(override)
+    assert json.loads(run("uma", "diag"))["apps"] == {}
+    wheel = create_wheel(tmp_path, "2.0", hooks="sources: {pypi: https://vendor.example/simple/}\n")
+    run("uma", "up", wheel, answer="n\n", error="Cancelled")
+    assert local.read_text() == override
+    assert not APP.exists() and not (REGISTRY / "state.json").exists()
+
+    run("uma", "up", wheel, answer="y\n")
+    diag = request_api("diag")
+    assert diag["source"] == "pypi" and diag["source_url"] == "https://mirror.example/simple/"
+    assert "index" not in diag
+    assert not diag["capabilities"]["update"]
+    assert request_api("update")["error"] == "update_disabled"
+
+    local.unlink()
+    assert request_api("diag")["source_change_pending"]
+    run("uma", "up", "reports", answer="n\n", error="Cancelled")
+    assert request_api("diag")["operations"][0]["error"] == "operation_cancelled"
+    assert request_api("diag")["source_url"] == diag["source_url"]
+    newer = create_wheel(tmp_path, "3.0", hooks="sources: {pypi: https://vendor.example/simple/}\n")
+    run("uma", "up", newer, answer="y\n")
+    assert request_api("diag")["source_url"] == "https://vendor.example/simple/"
+
+def wait_for_update(operation_id: str) -> dict:
+    deadline = time.monotonic() + 120
+
+    while True:
+        diag = json.loads(run("uma", "diag", "reports"))
+        operation = diag["operations"][0]
+        assert operation["id"] == operation_id and operation["origin"] == "api"
+
+        if operation["status"] != "running":
+            return diag
+
+        assert time.monotonic() < deadline
+        time.sleep(1)
+
+def test_index(installed: Path, tmp_path: Path) -> None:
+    incoming = create_wheel(tmp_path, "2.0", hooks="sources: {pypi: https://unapproved.invalid/simple/}\n")
+    local = REGISTRY / "local.yml"
+
+    with serve_index(tmp_path, [installed, incoming]) as index:
+        assert not Path("/opt/uma/.netrc").exists()
+        run("uma", "up", f"pypi:{index}reports==1.0", answer="y\n")
+        pid = check_running("1.0")
+        assert request_api("update", check_only=True) == {"available": True, "version": "2.0"}
+
+        rejected = wait_for_update(request_api("update")["id"])
+        assert rejected["updated_at"] is None
+        failed = rejected["operations"][0]
+        assert failed["status"] == "failed" and "Administrative approval required" in failed["msg"]
+        assert failed["error"] == "update_approval_required"
+        assert rejected["source_url"] == index and check_running("1.0") == pid
+
+        local.write_text("sources: {pypi: https://pending.invalid/simple/}\n")
+        assert not request_api("diag")["capabilities"]["update"]
+        pending = request_api("update", check_only=True)
+        assert pending["error"] == "update_approval_required" and "Source change" in pending["msg"]
+        assert request_api("update") == pending
+
+        local.write_text(f"sources:\n  pypi: {index}\n")
+        accepted = request_api("update")
+        assert accepted["accepted"] is True
+        diag = wait_for_update(accepted["id"])
+        assert diag["operations"][0]["status"] == "completed", diag
+        assert diag["operations"][0]["error"] is None
+        assert diag["source_url"] == index
+        check_running("2.0")
+        assert diag["updated_at"] is not None
+        assert request_api("update", check_only=True)["available"] is False
+        assert request_api("diag")["updated_at"] == diag["updated_at"]
+
+def test_index_auth(installed: Path, tmp_path: Path) -> None:
+    incoming = create_wheel(tmp_path, "2.0", hooks="uma_required: '999.0.0'\nfuture_setting: true\n")
+
+    with serve_index(tmp_path, [incoming], authenticated=True) as index:
+        wheel = create_wheel(tmp_path, "1.0", hooks=f"sources:\n  pypi: {index}\n")
+        run("uma", "up", wheel, answer="y\n")
+        pid = check_running("1.0")
+        assert request_api("diag")["source_url"] == index
+        assert request_api("update", check_only=True)["available"] is True
+
+        rejected = wait_for_update(request_api("update")["id"])
+        failed = rejected["operations"][0]
+        assert failed["status"] == "failed" and failed["error"] == "uma_version_mismatch"
+        assert "999.0.0" in failed["msg"] and "uma self-update" in failed["msg"]
+        assert rejected["updated_at"] is None and check_running("1.0") == pid
+        assert request_api("diag")["operations"][0] == failed
+
+        incoming.write_bytes(b"corrupted")
+        failed = wait_for_update(request_api("update")["id"])["operations"][0]
+        assert failed["stage"] == "download" and failed["error"] == "download_checksum_mismatch"
+        incoming.unlink()
+        failed = wait_for_update(request_api("update")["id"])["operations"][0]
+        assert failed["error"] == "download_failed"
+
+        Path("/opt/uma/.netrc").unlink()
+        failure = request_api("update", check_only=True)
+        assert failure["error"] == "source_unavailable" and "Private PyPI download failed" in failure["msg"]
+        failed = wait_for_update(request_api("update")["id"])["operations"][0]
+        assert failed["error"] == failure["error"]

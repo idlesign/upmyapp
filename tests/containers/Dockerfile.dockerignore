@@ -1,0 +1,14 @@
+**
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!src/
+!src/*.rs
+!src/source/
+!src/source/*.rs
+!tests/*.rs
+!install.sh
+!tests/containers/*.py
+!tests/containers/uma-tests.service
+!tests/containers/boot.sh
+!tests/containers/pytest.ini

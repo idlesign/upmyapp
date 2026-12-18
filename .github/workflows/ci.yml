@@ -1,0 +1,33 @@
+name: Check and test
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  cargo:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check
+        run: cargo +stable check --locked
+      - name: Test
+        run: cargo +stable test --locked
+
+  containers:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04", "26.04"]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: tests/containers/run.sh
+        env:
+          UBUNTU_VERSION: ${{ matrix.ubuntu }}

@@ -1,0 +1,31 @@
+# Test in Docker
+
+To test your own package, see [Package your application](010_integration.md#4-try-an-installation-and-an-update).
+
+Run all scenarios on Ubuntu 24.04 and 26.04:
+
+```bash
+tests/containers/run.sh
+```
+
+To run selected scenarios on one release:
+
+```bash
+UBUNTU_VERSION=26.04 tests/containers/run.sh sources index
+```
+
+| Scenario | What it checks |
+|---|---|
+| `uv` | Fall back to GitHub for uv only if the public PyPI download fails. |
+| `lifecycle` | Cancel, install, update, reject a downgrade and remove the application and UMA. |
+| `services` | Stop, start and restart services and their triggers. |
+| `recovery` | Fail before stopping services and after modifying shared data. |
+| `api` | Check rejection codes, disable updates and preserve a stopped service. |
+| `sources` | Override the manifest, preserve settings on cancellation and confirm a source change. |
+| `index` | Install from an HTTPS project URL and reject an unapproved source change over the API. |
+| `index_auth` | Distinguish a corrupted package, a missing download and an inaccessible private index. |
+
+Each scenario boots Ubuntu with systemd in a fresh Docker container using
+QEMU. Allow 2 GB of RAM. Only the image build needs network access.
+
+GitHub Actions runs the suite on pushes and pull requests.
