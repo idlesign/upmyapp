@@ -45,7 +45,13 @@ it up in the release's `bin/` directory. Only hooks accept `true`.
 UMA generates `myapp.service` for the main component and
 `myapp-worker.service` for the worker. By default systemd waits for a
 readiness notification (`Type=notify`). Send it from the main process
-**after** initialization and binding the listening socket:
+**after** initialization and binding the listening socket.
+
+!!! tip "Python client"
+    [`uma.systemd_notify_ready()`](https://upmyapp-client.readthedocs.io/)
+    sends `READY=1` for you.
+
+To send the notification directly:
 
 ```python
 import os

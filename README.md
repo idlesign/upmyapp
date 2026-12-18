@@ -12,6 +12,9 @@ UMA installs Python applications as `systemd` services on Ubuntu x86-64.
 Use `uma up` to install or update an application. An application can also
 request its own update through its web interface.
 
+With [upmyapp_client](https://github.com/idlesign/upmyapp_client), Python applications
+can check service status, request updates and signal readiness to systemd.
+
 ## Install
 
 ```bash
