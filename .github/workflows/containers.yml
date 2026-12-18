@@ -1,0 +1,22 @@
+name: Container tests
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  containers:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04", "26.04"]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: tests/containers/run.sh
+        env:
+          UBUNTU_VERSION: ${{ matrix.ubuntu }}

@@ -28,4 +28,5 @@ UBUNTU_VERSION=26.04 tests/containers/run.sh sources index
 Each scenario boots Ubuntu with systemd in a fresh Docker container using
 QEMU. Allow 2 GB of RAM. Only the image build needs network access.
 
-GitHub Actions runs the suite on pushes and pull requests.
+On GitHub, open [Container tests](https://github.com/idlesign/upmyapp/actions/workflows/containers.yml)
+and select **Run workflow**.
