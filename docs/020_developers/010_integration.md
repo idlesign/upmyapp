@@ -92,3 +92,4 @@ sources:
 Publish the new package to that index. The administrator can
 [override the source](../010_users_and_administrators/020_administration.md#choose-an-update-source).
 To offer an update button, use the [local API](030_api.md).
+For a one-command installation, see the [Cookbook](050_cookbook.md).
