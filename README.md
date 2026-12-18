@@ -22,5 +22,7 @@ You can also [build UMA from source](https://github.com/idlesign/upmyapp/blob/HE
 
 ## Documentation
 
+[Read the documentation](https://upmyapp.readthedocs.io/)
+
 - [Users and administrators](https://github.com/idlesign/upmyapp/blob/HEAD/docs/010_users_and_administrators/010_applications.md) — install, configure and troubleshoot applications.
 - [Developers](https://github.com/idlesign/upmyapp/blob/HEAD/docs/020_developers/010_integration.md) — add a UMA manifest to your package and offer in-app updates.
