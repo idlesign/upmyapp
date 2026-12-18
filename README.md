@@ -18,11 +18,11 @@ request its own update through its web interface.
 curl -fsSL https://github.com/idlesign/upmyapp/releases/latest/download/install.sh | sh
 ```
 
-You can also [build UMA from source](https://github.com/idlesign/upmyapp/blob/HEAD/docs/index.md#build-from-source).
+You can also [build UMA from source](https://upmyapp.readthedocs.io/en/latest/#build-from-source).
 
 ## Documentation
 
-[Read the documentation](https://upmyapp.readthedocs.io/)
+[UMA on Read the Docs](https://upmyapp.readthedocs.io/)
 
-- [Users and administrators](https://github.com/idlesign/upmyapp/blob/HEAD/docs/010_users_and_administrators/010_applications.md) — install, configure and troubleshoot applications.
-- [Developers](https://github.com/idlesign/upmyapp/blob/HEAD/docs/020_developers/010_integration.md) — add a UMA manifest to your package and offer in-app updates.
+- [Users and administrators](https://upmyapp.readthedocs.io/en/latest/users_and_administrators/applications/) — install, configure and troubleshoot applications.
+- [Developers](https://upmyapp.readthedocs.io/en/latest/developers/integration/) — add a UMA manifest to your package and offer in-app updates.
