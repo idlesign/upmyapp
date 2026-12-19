@@ -233,7 +233,7 @@ pub fn serve(name: &str, stream: UnixStream) -> Result<()> {
     drop(stream);
     match work {
         Some(Work::Check(mut deployment)) => deployment.check_update()?,
-        Some(Work::Update(mut deployment)) => deployment.update(&mut NoApproval)?,
+        Some(Work::Update(mut deployment)) => deployment.update(Default::default(), &mut NoApproval)?,
         None => (),
     }
     delivery

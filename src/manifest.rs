@@ -8,21 +8,25 @@ use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Value;
 
 use crate::files::protected_file;
+use crate::network::{Defaults, Settings, allowed_host};
 use crate::reason::{Reason, WithReason};
 use crate::source::Sources;
 
 pub(crate) const SECRET_LENGTH: std::ops::RangeInclusive<usize> = 32..=4096;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Local {
     pub update: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sources: Option<Sources>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<Settings>,
 }
 
 impl Default for Local {
     fn default() -> Self {
-        Self { update: true, sources: None }
+        Self { update: true, sources: None, network: None }
     }
 }
 
@@ -44,6 +48,8 @@ pub struct Manifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uma_required: Option<String>,
     pub sources: Option<Sources>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<Defaults>,
     pub components: BTreeMap<String, Component>,
     pub bootstrap: Option<Action>,
     pub uninstall: Option<Action>,
@@ -126,6 +132,17 @@ impl Action {
 impl Manifest {
     /// Validate the complete manifest before changing system state.
     pub fn parse(data: &[u8]) -> Result<Self> {
+        let manifest = Self::parse_installed(data)?;
+        for generator in manifest.generate.values() {
+            if let Generator::Certificate { hosts: Hosts::Explicit(names) } = generator {
+                ensure!(names.iter().all(|host| allowed_host(&manifest.name, host)), "Invalid certificate hosts");
+            }
+        }
+        Ok(manifest)
+    }
+
+    // Reading a previous manifest for removal or upgrade does not authorize certificate issuance.
+    pub(crate) fn parse_installed(data: &[u8]) -> Result<Self> {
         let document: Value = serde_yaml_ng::from_slice(data)
             .map_err(|_| anyhow::anyhow!("Invalid uma.yml"))?;
         ensure!(document.is_mapping(), "Expected a mapping in uma.yml");
@@ -164,6 +181,10 @@ impl Manifest {
             if let Some(command) = command {
                 command.expand(&manifest.name, name)?;
             }
+        }
+        if let Some(network) = &manifest.network {
+            ensure!(!manifest.generate.contains_key("network"), "Reserved resource name: network");
+            ensure!(network.bind.is_loopback() && network.port != 0, "Invalid network defaults: use loopback and a nonzero port");
         }
         for (name, generator) in &manifest.generate {
             validate_name(name)?;

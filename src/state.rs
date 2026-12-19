@@ -66,6 +66,8 @@ pub struct Operation {
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct State {
+    #[serde(default)]
+    pub network: Option<crate::network::Network>,
     pub distribution: String,
     pub version: Option<Version>,
     pub updated_at: Option<String>,
@@ -89,7 +91,7 @@ impl State {
 
     /// A changed override is a proposal, not authority to redirect an API request.
     pub(crate) fn proposed_source(&self, directory: &Path, local: &Local) -> Result<Source> {
-        let manifest = Manifest::parse(&fs::read(directory.join("uma.yml"))?)
+        let manifest = Manifest::parse_installed(&fs::read(directory.join("uma.yml"))?)
             .with_reason(Reason::PackageInvalidManifest)?;
         Ok(self.source.resolve(local.sources.as_ref(), manifest.sources.as_ref()))
     }
@@ -194,6 +196,15 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Checkpoint {
+    #[serde(default)]
+    pub configuration_only: bool,
     pub units: BTreeMap<String, crate::system::UnitState>,
     pub incoming: BTreeMap<String, String>,
+}
+
+impl Checkpoint {
+    pub(crate) fn active_services(&self) -> Vec<String> {
+        self.units.iter().filter(|(name, state)| name.ends_with(".service") && state.active)
+            .map(|(name, _)| name.clone()).collect()
+    }
 }

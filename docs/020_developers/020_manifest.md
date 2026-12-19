@@ -90,6 +90,32 @@ Before a migration, stop any database writers not managed by UMA.
 After a hook changes data, [manual recovery](../010_users_and_administrators/030_troubleshooting.md#manual-recovery)
 may be necessary. UMA removes the old release after a successful update.
 
+## Network
+
+Omit `network` to manage networking yourself. Use `network: {}` for
+`127.0.0.1:8000` with automatic HTTPS, or set a different default port:
+
+```yaml
+network:
+  port: 8080
+```
+
+Only administrators can [enable LAN access](../010_users_and_administrators/020_administration.md#network-access).
+Map the settings to your application's variables in `uma/env.template`:
+
+```dotenv
+MYAPP_HOST={{ network.bind }}
+MYAPP_PORT={{ network.port }}
+MYAPP_ALLOWED_HOSTS={{ network.hosts }}
+MYAPP_CERT={{ network.cert }}
+MYAPP_KEY={{ network.key }}
+```
+
+The application must enforce the bind address and comma-separated host list.
+`{{ network.https }}` is `true` or `false`; certificate and key paths are empty
+for HTTP. mDNS requires a DNS-compatible application name and a matching
+`myapp.service`. UMA saves the template alongside `uma.yml` for offline configuration.
+
 ## Environment and generated files
 
 Add a top-level `generate` block to request a secret or a TLS certificate:
@@ -115,8 +141,10 @@ MYAPP_KEY={{ tls.key }}
   to 64 characters; set `length` between 32 and 4096.
 - `hosts: auto` uses localhost, loopback and detected host addresses. UMA signs
   certificates with its local CA.
-- UMA renders the environment on each update but reuses existing secrets and
-  certificates. Certificates last 365 days. Renewal is not automatic.
+- Explicit hosts are limited to local IPs, `localhost` and `myapp.local`.
+- UMA reuses secrets and certificates. It replaces 365-day certificates when
+  names or IPs change or fewer than 30 days remain. One daily systemd timer
+  checks all applications.
 
 All components share one environment. Administrators can
 [override individual values](../010_users_and_administrators/020_administration.md#override-application-settings).

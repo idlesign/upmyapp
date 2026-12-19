@@ -9,6 +9,8 @@ use uuid::Uuid;
 
 use crate::files::{APPS, create_directory, digest, lock, remove_file, secure_directory, switch_release};
 use crate::manifest::{Local, Manifest, validate_name};
+use crate::network::Overrides;
+use crate::{services, tls};
 use crate::reason::{Reason, WithReason};
 use crate::resources::{prepare_env, write_env};
 use crate::restore::Backup;
@@ -22,19 +24,24 @@ pub use crate::restore::Restore;
 /// Interactive installs report system changes; API requests always refuse them.
 pub trait Approval {
     fn confirm(&mut self, description: &str) -> Result<()>;
+
+    /// Noninteractive callers cannot approve network or policy changes.
+    fn confirm_settings(&mut self, description: &str) -> Result<()> {
+        self.confirm(description)
+    }
 }
 
 pub(crate) struct Deployment {
     pub(crate) name: String,
     pub(crate) directory: PathBuf,
-    app: PathBuf,
+    pub(crate) app: PathBuf,
     pub(crate) state: State,
     _maintenance: File,
     _exclusive: File,
     resource_locks: BTreeMap<String, File>,
 }
 
-fn check_file(path: &Path, expected: Option<&String>) -> Result<()> {
+pub(crate) fn check_file(path: &Path, expected: Option<&String>) -> Result<()> {
     let parent = path.parent().context("Missing parent")?;
     if parent.try_exists()? {
         secure_directory(parent)?;
@@ -68,7 +75,7 @@ fn create_account(app: &Path, name: &str) -> Result<(Uid, Gid)> {
 }
 
 impl Deployment {
-    fn lock_application(name: &str, allow_new: bool) -> Result<Self> {
+    pub(crate) fn lock_application(name: &str, allow_new: bool) -> Result<Self> {
         validate_name(name)?;
         let maintenance = lock(".maintenance", true)?;
         let exclusive = lock(name, false)?;
@@ -163,7 +170,7 @@ impl Deployment {
     }
 
     /// The caller can acknowledge a durable request before downloading or stopping anything.
-    pub(crate) fn update(&mut self, approval: &mut dyn Approval) -> Result<()> {
+    pub(crate) fn update(&mut self, overrides: Overrides, approval: &mut dyn Approval) -> Result<()> {
         let result = (|| {
             let local = Local::load(&self.directory)?;
             let proposed = self.state.proposed_source(&self.directory, &local)?;
@@ -176,12 +183,12 @@ impl Deployment {
             let target = Target::PyPi {
                 package: self.state.distribution.clone(), version: None, index: index.clone(),
             };
-            self.apply(Wheel::load(&target)?, &proposed, Backup::default(), approval)
+            self.apply(Wheel::load(&target)?, &proposed, Backup::default(), overrides, approval)
         })();
         self.finalize(result)
     }
 
-    fn finalize(&mut self, result: Result<()>) -> Result<()> {
+    pub(crate) fn finalize(&mut self, result: Result<()>) -> Result<()> {
         if let Err(error) = &result {
             self.fail(Reason::from_error(error), &error.to_string())?;
             if self.state.version.is_none() && !self.state.recovery_required {
@@ -192,6 +199,7 @@ impl Deployment {
                 if self.directory.join("local.yml").try_exists()? {
                     remove_file(&self.directory.join("state.json"))?;
                     remove_file(&self.directory.join("uma.yml"))?;
+                    remove_file(&self.directory.join("env.template"))?;
                 } else {
                     fs::remove_dir_all(&self.directory)?;
                 }
@@ -215,7 +223,7 @@ impl Deployment {
         }
 
         let old_generators = if self.state.version.is_some() {
-            Manifest::parse(&fs::read(self.directory.join("uma.yml"))?)?.generate
+            Manifest::parse_installed(&fs::read(self.directory.join("uma.yml"))?)?.generate
         } else {
             BTreeMap::new()
         };
@@ -241,7 +249,7 @@ impl Deployment {
         Ok(())
     }
 
-    fn apply(&mut self, wheel: Wheel, approved: &Source, backup: Backup, approval: &mut dyn Approval) -> Result<()> {
+    fn apply(&mut self, wheel: Wheel, approved: &Source, backup: Backup, overrides: Overrides, approval: &mut dyn Approval) -> Result<()> {
         ensure!(wheel.manifest.name == self.name, Reason::PackageInvalidManifest.error("Manifest application name changed"));
         let previous = self.state.version.clone();
         let operation = self.state.operation()?;
@@ -252,6 +260,9 @@ impl Deployment {
         let local = Local::load(&self.directory)?;
         let source = wheel.origin.resolve(local.sources.as_ref(), wheel.manifest.sources.as_ref());
         if !self.state.needs_installation(&wheel.distribution, &source, &wheel.version)? {
+            if !overrides.is_empty() || (self.directory.join("env.template").try_exists()? && self.state.network.is_some()) {
+                return self.configure_installed(Some((overrides, approval)));
+            }
             self.state.finish(None)?;
             return self.state.save(&self.directory);
         }
@@ -271,6 +282,8 @@ impl Deployment {
                 approved.label(), self.state.distribution))?;
         }
         let layout = Layout::build(&wheel.manifest, &wheel.resources).with_reason(Reason::PackageInvalidManifest)?;
+        let config = self.plan_configuration(&wheel.manifest, &layout.units, local, overrides, approval)?;
+        let network = config.network.as_ref();
         self.reserve(layout.files.keys().cloned())?;
         self.preflight(&wheel, &layout, &summary, approval)?;
         self.state.enter(&self.directory, Stage::EnvPrepare)?;
@@ -299,7 +312,9 @@ impl Deployment {
         let (uid, gid) = account(&self.name)?;
         ensure!(self.state.account_uid == Some(uid.as_raw()), "Service account changed");
         let env = self.app.join("generated/.candidate");
-        write_env(&env, &prepare_env(&wheel, &self.app, gid, &backup)?, gid)?;
+        let template = wheel.resources.get("env.template").map_or(&[][..], Vec::as_slice);
+        write_env(&env, &prepare_env(&wheel.manifest, template, &self.app, gid, &backup, network)?, gid)?;
+        let certs = tls::Certificates::prepare(&self.app, gid, &wheel.manifest, network)?;
         let hooks = &wheel.manifest.update;
         if previous.is_some() {
             self.state.enter(&self.directory, Stage::HookCheck)?;
@@ -307,7 +322,7 @@ impl Deployment {
                 run_hook(&self.name, &release, &env, "check", check)?;
             }
         }
-        self.checkpoint(&layout)?;
+        self.checkpoint(Some(&layout))?;
         self.state.enter(&self.directory, Stage::SvcStop)?;
         write_atomic(&self.app.join(".blocked"), b"", 0o600)?;
         stop_units(&self.state.units).with_reason(Reason::OperationServiceFailed)?;
@@ -316,7 +331,9 @@ impl Deployment {
                 self.state.enter(&self.directory, Stage::HookBefore)?;
                 run_hook(&self.name, &release, &env, "before", before)?;
             }
-        } else if let Some(bootstrap) = &wheel.manifest.bootstrap {
+        }
+        certs.install(&self.app)?;
+        if previous.is_none() && let Some(bootstrap) = &wheel.manifest.bootstrap {
             self.state.enter(&self.directory, Stage::HookBootstrap)?;
             run_hook(&self.name, &release, &env, "bootstrap", bootstrap)?;
         }
@@ -324,6 +341,8 @@ impl Deployment {
         self.state.enter(&self.directory, Stage::VerSwap)?;
         self.install_files(&layout)?;
         fs::rename(&env, self.app.join("generated/.env"))?;
+        write_atomic(&self.directory.join("env.template"), template, 0o600)?;
+        services::set_mdns(&self.name, network)?;
         switch_release(&self.app, &wheel.version.to_string())?;
         write_atomic(&self.directory.join("uma.yml"),
             wheel.resources.get("uma.yml").context("Missing uma.yml")?, 0o600)?;
@@ -340,7 +359,10 @@ impl Deployment {
         remove_file(&self.app.join(".blocked"))?;
         start_units(&layout.units, &units).with_reason(Reason::OperationServiceFailed)?;
 
+        services::check_publication(&self.name, network)?;
+        config.persist(&self.directory)?;
         let mut committed = self.state.clone();
+        committed.network = config.network;
         committed.units = layout.units.clone();
         committed.resources = layout.hashes();
         committed.record_release(wheel.version);
@@ -358,21 +380,34 @@ impl Deployment {
         Ok(())
     }
 
-    fn checkpoint(&mut self, layout: &Layout) -> Result<()> {
+    pub(crate) fn checkpoint(&mut self, layout: Option<&Layout>) -> Result<()> {
+        self.clean_backup()?;
         let mut units = BTreeMap::new();
         for name in &self.state.units {
             units.insert(name.clone(), inspect(name)?);
         }
         let backup = self.directory.join("backup");
         create_directory(&backup, 0o700)?;
-        for path in self.state.resources.keys() {
-            write_atomic(&backup.join(digest(path.as_bytes())), &fs::read(path)?, 0o600)?;
+        if layout.is_some() {
+            for path in self.state.resources.keys() {
+                write_atomic(&backup.join(digest(path.as_bytes())), &fs::read(path)?, 0o600)?;
+            }
+        }
+        for name in ["local.yml", "env.template"] {
+            let path = self.directory.join(name);
+            if crate::files::protected_file(&path, 0o022)? {
+                write_atomic(&backup.join(name), &fs::read(path)?, 0o600)?;
+            }
         }
         if self.state.version.is_some() {
             write_atomic(&backup.join("env"), &fs::read(self.app.join("generated/.env"))?, 0o600)?;
             write_atomic(&backup.join("manifest"), &fs::read(self.directory.join("uma.yml"))?, 0o600)?;
         }
-        self.state.checkpoint = Some(Checkpoint { units, incoming: layout.hashes() });
+        self.state.checkpoint = Some(Checkpoint {
+            configuration_only: layout.is_none(),
+            units,
+            incoming: layout.map_or_else(|| self.state.resources.clone(), Layout::hashes),
+        });
         self.state.save(&self.directory)
     }
 
@@ -400,16 +435,41 @@ impl Deployment {
         control(&["daemon-reload"])
     }
 
-    fn clean_backup(&self) -> Result<()> {
-        let backup = self.directory.join("backup");
-        if backup.try_exists()? {
-            fs::remove_dir_all(backup)?;
+    pub(crate) fn clean_backup(&self) -> Result<()> {
+        for backup in [self.directory.join("backup"), self.app.join("generated/.tls-backup")] {
+            if backup.try_exists()? {
+                fs::remove_dir_all(backup)?;
+            }
         }
         Ok(())
     }
 
     fn restore(&self, checkpoint: &Checkpoint) -> Result<()> {
         let backup = self.directory.join("backup");
+        if self.state.version.is_some() {
+            write_atomic(&self.app.join(".blocked"), b"", 0o600)?;
+            let units = if checkpoint.configuration_only { checkpoint.active_services() } else { self.state.units.clone() };
+            for unit in units {
+                control(&["stop", &unit])?;
+            }
+        }
+        tls::rollback(&self.app)?;
+        for name in ["local.yml", "env.template"] {
+            let source = backup.join(name);
+            if source.try_exists()? {
+                write_atomic(&self.directory.join(name), &fs::read(source)?, 0o600)?;
+            } else {
+                remove_file(&self.directory.join(name))?;
+            }
+        }
+        services::set_mdns(&self.name, self.state.network.as_ref())?;
+        if checkpoint.configuration_only {
+            let (_, gid) = account(&self.name)?;
+            write_env(&self.app.join("generated/.env"), &fs::read_to_string(backup.join("env"))?, gid)?;
+            remove_file(&self.app.join(".blocked"))?;
+            start_units(&checkpoint.active_services(), &checkpoint.units)?;
+            return services::check_publication(&self.name, self.state.network.as_ref());
+        }
         let _guard = lock(".resources", false)?;
         for (path, hash) in &checkpoint.incoming {
             if !self.state.resources.contains_key(path) && Path::new(path).try_exists()? {
@@ -436,7 +496,8 @@ impl Deployment {
         control(&["daemon-reload"])?;
         enable_units(&self.state.units, &checkpoint.units)?;
         remove_file(&self.app.join(".blocked"))?;
-        start_units(&self.state.units, &checkpoint.units)
+        start_units(&self.state.units, &checkpoint.units)?;
+        services::check_publication(&self.name, self.state.network.as_ref())
     }
 
     fn fail(&mut self, reason: Reason, message: &str) -> Result<()> {
@@ -509,13 +570,13 @@ fn remove_api_socket(name: &str) -> Result<()> {
 }
 
 /// Install an explicit wheel or update an existing application from its registered source.
-pub fn up(target: Target, restore: Restore<'_>, approval: &mut dyn Approval) -> Result<()> {
+pub fn up(target: Target, restore: Restore<'_>, overrides: Overrides, approval: &mut dyn Approval) -> Result<()> {
     let wheel = match &target {
         Target::Registered(name) => {
             ensure!(!restore.requested(), "Restore options require a new installation");
             let mut deployment = Deployment::open(name)?;
             deployment.begin_update(Origin::Cli)?;
-            return deployment.update(approval);
+            return deployment.update(overrides, approval);
         }
         Target::PyPi { .. } | Target::Local(_) => Wheel::load(&target)?,
     };
@@ -539,7 +600,7 @@ pub fn up(target: Target, restore: Restore<'_>, approval: &mut dyn Approval) -> 
     deployment.state.begin(Origin::Cli, if new { "install" } else { "update" }, Some(wheel.version.clone()))?;
     deployment.state.save(&deployment.directory)?;
     let approved = deployment.state.source.clone();
-    let result = deployment.apply(wheel, &approved, backup, approval);
+    let result = deployment.apply(wheel, &approved, backup, overrides, approval);
     deployment.finalize(result)
 }
 
@@ -573,7 +634,8 @@ pub fn manage_services(name: &str, action: ServiceAction) -> Result<()> {
     if action == ServiceAction::Restart {
         stop_units(&state.units)?;
     }
-    start_units(&state.units, &BTreeMap::new())
+    start_units(&state.units, &BTreeMap::new())?;
+    services::check_publication(name, state.network.as_ref())
 }
 
 /// Stop the app and remove its owned resources and data after confirmation.
@@ -594,7 +656,8 @@ pub fn down(name: &str, approval: &mut dyn Approval) -> Result<()> {
     state.enter(directory, Stage::PkgRemove)?;
     let result: Result<()> = (|| {
         if let Some(release) = release {
-            let manifest = Manifest::parse(&fs::read(directory.join("uma.yml"))?)?;
+            let manifest = Manifest::parse_installed(&fs::read(directory.join("uma.yml"))?)?;
+            services::set_mdns(name, None)?;
             control(&["disable", "--now", &socket])?;
             remove_api_socket(name)?;
             write_atomic(&app.join(".blocked"), b"", 0o600)?;

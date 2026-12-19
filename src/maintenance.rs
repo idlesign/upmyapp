@@ -37,6 +37,7 @@ pub fn remove(approval: &mut dyn Approval) -> Result<()> {
     ensure!(!Path::new(APPS).try_exists()? || fs::read_dir(APPS)?.next().is_none(),
         "Remove all registered applications first");
     approval.confirm("Delete UMA, its Python interpreters, uv and the local certificate authority?")?;
+    crate::services::remove_shared_units()?;
     fs::remove_dir_all(ROOT)?;
     fs::remove_file(BINARY)?;
     Ok(())

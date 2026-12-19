@@ -20,13 +20,31 @@ install_uma() (
     sh "$installer"
 )
 
+check_settings() {
+    while [ "$#" -gt 0 ]; do
+        if [ "$1" != "--set" ] || [ "$#" -lt 2 ] || [ "${2#*=}" = "$2" ]; then
+            printf "Expected --set key=value\n" >&2
+            exit 1
+        fi
+        shift 2
+    done
+}
+
 install_app() {
+    case "${1-}" in
+        -h|--help)
+            printf "Usage: install.sh [--set key=value ...]\nInstall UMA if needed, then install or update %s.\n" "$app"
+            exit 0
+            ;;
+    esac
+    check_settings "$@"
+
     target="pypi:$app"
     if [ -e "/opt/$app" ]; then
         target="$app"
     fi
 
-    # Keep the terminal available for confirmation and setup when using curl | sh.
+    # With curl | sh, UMA still needs the terminal for approval and account setup.
     if [ ! -t 0 ]; then
         exec </dev/tty
     fi
@@ -35,10 +53,10 @@ install_app() {
     if ! command -v uma >/dev/null; then
         install_uma
     fi
-    exec uma up "$target"
+    exec uma up "$target" "$@"
 }
 
-install_app
+install_app "$@"
 ```
 
 Give your users one command to install and update `myapp`:
@@ -48,3 +66,10 @@ curl -fsSL https://raw.githubusercontent.com/your-org/myapp/HEAD/install.sh | sh
 ```
 
 The script installs UMA if needed. Updates use the application's configured source.
+
+For packages with [network settings](020_manifest.md#network), pass overrides
+after `sh -s --`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/your-org/myapp/HEAD/install.sh | sh -s -- --set network.port=8080
+```

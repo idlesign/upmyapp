@@ -1,4 +1,5 @@
-use std::io::{self, Write};
+use std::fs::OpenOptions;
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -9,13 +10,15 @@ use nix::sys::stat::{Mode, umask};
 use nix::unistd::Uid;
 
 use upmyapp::deploy::{self, Approval, Restore, ServiceAction};
-use upmyapp::{Reason, api, maintenance, source::Target};
+use upmyapp::{Reason, api, configure, maintenance, network::Overrides, services, source::Target};
 
 const HELP: &str = "Usage:
   uma up <pypi:distribution[==version] | pypi:https://host/simple/distribution[==version] | file.whl>
          [--restore /directory | --restore-state /directory --restore-env /file --restore-generated /directory]
          (new installations only; individual restore options can be used separately)
-  uma up <application>
+         [--set key=value ...]
+  uma up <application> [--set key=value ...]
+  uma configure <application> [--set key=value ...]
   uma stop <application>
   uma start <application>
   uma restart <application>
@@ -28,6 +31,17 @@ const HELP: &str = "Usage:
 struct Terminal;
 
 impl Approval for Terminal {
+    fn confirm_settings(&mut self, description: &str) -> Result<()> {
+        let mut tty = OpenOptions::new().read(true).write(true).open("/dev/tty")
+            .map_err(|_| anyhow::anyhow!("Settings require confirmation in a terminal"))?;
+        write!(tty, "{description}Confirm [y/N] ")?;
+        tty.flush()?;
+        let mut reply = String::new();
+        BufReader::new(tty).read_line(&mut reply)?;
+        ensure!(matches!(reply.trim(), "y" | "yes"), Reason::OperationCancelled.error("Cancelled"));
+        Ok(())
+    }
+
     fn confirm(&mut self, description: &str) -> Result<()> {
         eprint!("{description} [y/N] ");
         io::stderr().flush()?;
@@ -44,6 +58,7 @@ fn run() -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let parts: Vec<_> = arguments.iter().map(String::as_str).collect();
     let mut restore = Restore::default();
+    let mut settings = Vec::new();
     match parts.as_slice() {
         [] | ["--help" | "-h"] => {
             println!("UMA is a lightweight upstaller for self-hosted applications.\n\n{HELP}");
@@ -58,17 +73,22 @@ fn run() -> Result<()> {
             println!("Validation passed.");
             return Ok(());
         }
-        ["up", target, options @ ..] => {
-            let target = target.parse::<Target>()?;
-            ensure!(options.is_empty() || !matches!(target, Target::Registered(_)),
-                "Restore options require a new installation");
+        [action @ ("up" | "configure"), target, options @ ..] => {
+            let install = if *action == "configure" {
+                upmyapp::manifest::validate_name(target)?;
+                false
+            } else {
+                !matches!(target.parse::<Target>()?, Target::Registered(_))
+            };
             for pair in options.chunks(2) {
-                let [option, path] = pair else { bail!("Missing path for {}", pair[0]) };
+                let [option, path] = pair else { bail!("Missing path or value for {}", pair[0]) };
+                if *option == "--set" {
+                    settings.push(*path);
+                    continue;
+                }
+                ensure!(install, "Restore options require a new installation");
                 let slot = match *option {
-                    "--restore" => {
-                        ensure!(options.len() == 2, "--restore cannot be combined with other restore options");
-                        &mut restore.directory
-                    }
+                    "--restore" => &mut restore.directory,
                     "--restore-state" => &mut restore.state,
                     "--restore-env" => &mut restore.env,
                     "--restore-generated" => &mut restore.generated,
@@ -79,6 +99,8 @@ fn run() -> Result<()> {
                 ensure!(path.is_absolute(), "{option} requires an absolute path");
                 *slot = Some(path);
             }
+            ensure!(restore.directory.is_none() || (restore.state.is_none() && restore.env.is_none() && restore.generated.is_none()),
+                "--restore cannot be combined with other restore options");
         }
         ["diag"] | ["diag", _] => {
             if let Some(name) = parts.get(1) {
@@ -92,6 +114,11 @@ fn run() -> Result<()> {
         }
         ["stop" | "start" | "restart" | "down", name] => upmyapp::manifest::validate_name(name)?,
         ["self-update" | "self-remove"] => (),
+        ["_renew"] if Uid::effective().is_root() => {
+            maintenance::verify_installation()?;
+            return configure::renew();
+        }
+        ["_verify-mdns", host, address] => return services::verify_mdns(host, address.parse()?),
         ["_serve", name] if Uid::effective().is_root() => {
             maintenance::verify_installation()?;
             let socket = io::stdin().as_fd().try_clone_to_owned()?;
@@ -99,13 +126,15 @@ fn run() -> Result<()> {
         }
         _ => bail!("{HELP}"),
     }
+    let overrides = Overrides::parse(&settings)?;
     if !Uid::effective().is_root() {
         let error = Command::new("/usr/bin/sudo").args(["--", "/usr/local/bin/uma"]).args(&arguments).exec();
         return Err(error.into());
     }
     maintenance::verify_installation()?;
     match parts.as_slice() {
-        ["up", target, ..] => deploy::up(target.parse()?, restore, &mut Terminal)?,
+        ["up", target, ..] => deploy::up(target.parse()?, restore, overrides, &mut Terminal)?,
+        ["configure", name, ..] => configure::configure(name, overrides, &mut Terminal)?,
         ["stop", name] => deploy::manage_services(name, ServiceAction::Stop)?,
         ["start", name] => deploy::manage_services(name, ServiceAction::Start)?,
         ["restart", name] => deploy::manage_services(name, ServiceAction::Restart)?,

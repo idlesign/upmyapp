@@ -18,6 +18,10 @@ The package must include a [UMA manifest](../020_developers/010_integration.md).
 Review the package origin, update source and system files before answering
 `y`.
 
+To set a port during installation, use
+`uma up pypi:myapp --set network.port=8080`.
+See [Network access](020_administration.md#network-access) for LAN access and HTTPS.
+
 ## Restore a backup on a new installation
 
 For a backup containing `state/`, `generated/` and optionally `.env.local`, run:
@@ -74,7 +78,7 @@ If `uma diag myapp` shows `"source_url": null`, supply a newer package instead:
 uma up ./myapp-1.1-py3-none-any.whl
 ```
 
-UMA skips the installed version and rejects downgrades.
+UMA skips reinstalling the same version but still applies settings. Downgrades are rejected.
 
 If the update fails, see [Troubleshoot an update](030_troubleshooting.md).
 

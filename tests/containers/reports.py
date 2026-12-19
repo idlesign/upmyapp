@@ -11,6 +11,10 @@ def main() -> None:
     state = Path("state")
 
     if action == "serve":
+
+        if os.environ.get("REPORT_PORT") == "8124":
+            raise SystemExit(1)
+
         report = {
             "uid": os.getuid(),
             "pid": os.getpid(),

@@ -8,11 +8,66 @@ Replace `myapp` with the name from `uma diag`. Both files survive updates.
 | File | What it controls | When it takes effect |
 |---|---|---|
 | `/opt/myapp/.env.local` | Application settings such as the port or TLS files | Next service start |
-| `/opt/uma/apps/myapp/local.yml` | Update permissions and package index | Next UMA request |
+| `/opt/uma/apps/myapp/local.yml` | Network settings and update policy | `uma configure` for network settings; next request for update policy |
+
+## Network access
+
+Applications that [declare a network](../020_developers/020_manifest.md#network)
+default to loopback. For LAN access, use an IP assigned to the server:
+
+```bash
+uma configure myapp --set network.bind=192.168.1.15 --set network.port=8443
+```
+
+Open `https://192.168.1.15:8443`.
+
+!!! warning "Protect the CA private key"
+    Verify the origin of `/opt/uma/pki/ca.crt` before trusting it on each client.
+    Never share `/opt/uma/pki/ca.key`.
+
+For a separate name, install `avahi-daemon` and `avahi-utils`, start Avahi
+and run:
+
+```bash
+uma configure myapp --set network.mdns=true
+```
+
+Open `https://myapp.local:8443` on an mDNS-capable client. UMA publishes the
+name while `myapp.service` runs, without editing Avahi configuration.
+With your own name resolution, set `network.hosts='[myapp.local]'` instead.
+
+!!! warning "Cookie isolation"
+    Ports do not separate cookies. Use distinct names and host-only cookies
+    for isolation. To also accept the shared IP, use
+    `--set network.hosts='[myapp.local, 192.168.1.15]'`.
+
+Both `uma up` and `uma configure` save overrides to `local.yml`.
+Network exposure and changes to `update` via `--set` require terminal confirmation.
+You can also edit the file directly:
+
+```yaml
+network:
+  bind: 192.168.1.15
+  port: 8443
+  https: auto
+  hosts: auto
+  mdns: true
+```
+
+Run `uma configure myapp` to apply edits without downloading a package
+or running update hooks. Stopped services stay stopped.
+Remove the `network` section and apply again to restore package defaults.
+`https: auto` enables TLS outside loopback, where HTTP is not allowed.
+`hosts: auto` selects the app name with mDNS, otherwise the bind IP
+(plus `localhost` on loopback).
 
 ## Override application settings
 
-Keep `/opt/myapp/.env.local` owned by `root` with permissions `0600`.
+!!! warning
+    Keep `/opt/myapp/.env.local` owned by `root` with permissions `0600`.
+    Its values override `generated/.env`. Remove conflicting network variables
+    before using `uma configure`.
+
 Set the variables supported by `myapp`:
 
 ```dotenv
@@ -23,9 +78,6 @@ MYAPP_KEY=/etc/myapp/key.pem
 
 Grant the service account read access to both TLS files, then run
 `uma restart myapp`.
-
-systemd loads `generated/.env` first and `.env.local` second. Keep only overrides
-in the latter. Remove a line to use the publisher's default again.
 
 !!! warning
     Do not edit generated files or managed systemd units. UMA can overwrite
@@ -66,8 +118,11 @@ sources:
   pypi: https://mirror.example.org/simple/
 ```
 
-The file and its directory must belong to root and must not be writable by
-group or others. You can prepare the directory before installation with only
+!!! warning
+    `local.yml` and its directory must belong to `root` and must not be writable
+    by group or others.
+
+You can prepare the directory before installation with only
 `local.yml` in it. For the initial download, still specify the **project URL**:
 
 ```bash

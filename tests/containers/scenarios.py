@@ -34,7 +34,7 @@ def run(*args: str | Path, answer: str = "", error: str = "", timeout: int = 60)
 
     return result.stdout
 
-def create_wheel(directory: Path, version: str, *, hooks: str = "", units: dict[str, str] | None = None) -> Path:
+def create_wheel(directory: Path, version: str, *, hooks: str = "", template: str = "", units: dict[str, str] | None = None) -> Path:
     path = directory / f"reports-{version}-py3-none-any.whl"
     info = f"reports-{version}.dist-info"
     assets = f"{info}/extra_metadata/uma"
@@ -62,7 +62,7 @@ bootstrap: true
         archive.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
         archive.writestr(f"{info}/entry_points.txt", "[console_scripts]\nreports = reports:main\n")
         archive.writestr(f"{assets}/uma.yml", manifest + hooks)
-        archive.writestr(f"{assets}/env.template", "REPORT_MODE=default\nREPORT_TOKEN={{ token }}\n")
+        archive.writestr(f"{assets}/env.template", "REPORT_MODE=default\nREPORT_TOKEN={{ token }}\n" + template)
 
         for unit, content in units.items():
             archive.writestr(f"{assets}/services/{unit}", content)
@@ -265,6 +265,107 @@ def test_restore(installed: Path, tmp_path: Path) -> None:
     check_running("1.0")
     assert not local.exists()
     assert len(restored_token.read_bytes()) == 64
+
+def test_network(installed: Path) -> None:
+    template = (
+        "REPORT_PORT={{ network.port }}\nREPORT_BIND={{ network.bind }}\n"
+        "REPORT_HOSTS={{ network.hosts }}\nREPORT_TLS={{ network.https }}\n"
+        "REPORT_CERT={{ network.cert }}\nREPORT_KEY={{ network.key }}\n"
+    )
+    wheel = create_wheel(installed.parent, "1.0", hooks="network: {port: 8000}\n", template=template)
+    local = REGISTRY / "local.yml"
+    env = APP / "generated/.env"
+    tls = APP / "generated/.network"
+    cert = tls / "cert.pem"
+    pair = ["uma", "configure", "reports"]
+
+    run("uma", "up", wheel, answer="y\n")
+    pid = check_running("1.0")
+    assert (REGISTRY / "env.template").read_text().endswith(template)
+    assert (REGISTRY / "env.template").stat().st_mode & 0o777 == 0o600
+    assert "REPORT_BIND=127.0.0.1\n" in env.read_text()
+    assert "REPORT_TLS=false\nREPORT_CERT=\nREPORT_KEY=\n" in env.read_text()
+    assert not cert.exists()
+    run(*pair, "--set", "network.hosts=[other.local]", error="bind IP")
+    run(*pair, "--set", "network.port=8100", error="Cancelled")
+    assert not local.exists() and check_running("1.0") == pid
+
+    run(*pair, "--set", "network.port=8443", "--set", "network.https=true", answer="y\n", timeout=120)
+    assert "REPORT_PORT=8443\n" in env.read_text() and "REPORT_TLS=true\n" in env.read_text()
+    assert "port: 8443" in local.read_text() and local.stat().st_mode & 0o777 == 0o600
+    assert run("systemctl", "is-active", "uma-renew.timer").strip() == "active"
+    run("openssl", "verify", "-CAfile", "/opt/uma/pki/ca.crt", "-verify_ip", "127.0.0.1", cert)
+    original = cert.read_bytes()
+    updated = check_running("1.0")
+    assert updated != pid
+    run(*pair)
+    assert check_running("1.0") == updated
+    run("uma", "up", wheel, "--set", "network.port=8444", answer="y\n")
+    assert cert.read_bytes() == original and "REPORT_PORT=8444\n" in env.read_text()
+
+    local.write_text("network: {https: true, hosts: [reports.local], port: 8445}\n")
+    run(*pair, answer="y\n")
+    assert cert.read_bytes() != original and "REPORT_HOSTS=reports.local\n" in env.read_text()
+    run("openssl", "verify", "-CAfile", "/opt/uma/pki/ca.crt", "-verify_hostname", "reports.local", cert)
+    previous = cert.read_bytes(), env.read_bytes(), local.read_bytes()
+    run(*pair, "--set", "network.port=8124", "--set", "network.hosts=auto", answer="y\n", error="systemctl start")
+    assert previous == (cert.read_bytes(), env.read_bytes(), local.read_bytes())
+    check_running("1.0")
+
+    run("uma", "stop", "reports")
+    run("openssl", "req", "-new", "-x509", "-key", tls / "key.pem", "-subj", "/CN=reports", "-days", "1", "-out", cert)
+    local.write_text("network: {port: 8010}\n")
+    run("systemctl", "start", "uma-renew.service")
+    run("openssl", "x509", "-in", cert, "-noout", "-checkend", "2592000")
+    assert env.read_bytes() == previous[1]
+    run(*pair, answer="y\n")
+    assert not cert.exists() and "REPORT_PORT=8010\n" in env.read_text()
+    assert run("systemctl", "show", "reports.service", "-p", "MainPID", "--value").strip() == "0"
+    run("uma", "down", "reports", answer="y\n")
+    run("uma", "self-remove", answer="y\n")
+    assert not Path("/etc/systemd/system/uma-renew.timer").exists()
+
+def test_mdns(installed: Path, tmp_path: Path) -> None:
+    wheel = create_wheel(tmp_path, "1.0", hooks="network: {}\n", template="REPORT_HOSTS={{ network.hosts }}\n")
+    run("uma", "up", wheel, answer="y\n")
+    # Give the isolated guest a simulated LAN and Avahi utilities.
+    hostname = Path("/fixture/hostname")
+    hostname.write_text("#!/bin/sh\necho 192.0.2.10\n")
+    hostname.chmod(0o755)
+    isolated = [
+        "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+        f"--property=BindReadOnlyPaths={hostname}:/usr/bin/hostname",
+    ]
+    args = ["uma", "configure", "reports", "--set", "network.bind=192.0.2.10", "--set", "network.mdns=true"]
+    run(*isolated, *args, "--set", "network.https=false", error="requires HTTPS")
+    run(*isolated, *args, error="avahi-utils")
+    publish = Path("/usr/bin/avahi-publish")
+    publish.write_text('#!/bin/sh\n[ "$*" = "-a -R reports.local 192.0.2.10" ] || exit 1\nexec sleep infinity\n')
+    publish.chmod(0o755)
+    resolve = Path("/usr/bin/avahi-resolve-host-name")
+    resolve.write_text("#!/bin/sh\necho reports.local 192.0.2.11\n")
+    resolve.chmod(0o755)
+    run("systemd-run", "--unit=avahi-daemon", "/usr/bin/sleep", "infinity")
+    run(*isolated, *args, answer="y\n", error="confirmation in a terminal")
+    terminal = [*isolated, "/usr/bin/script", "-qec", " ".join(args), "/dev/null"]
+    conflict = subprocess.run(terminal, input="y\n", text=True, capture_output=True, timeout=120)
+    assert conflict.returncode == 1 and "uma-mdns@reports" in conflict.stdout
+    assert not (REGISTRY / "local.yml").exists() and not (REGISTRY / "mdns.env").exists()
+    check_running("1.0")
+    resolve.write_text("#!/bin/sh\necho reports.local 192.0.2.10\n")
+    run(*terminal, answer="y\n", timeout=120)
+    publisher = "uma-mdns@reports.service"
+    assert run("systemctl", "is-active", publisher).strip() == "active"
+    assert "REPORT_HOSTS=reports.local\n" in (APP / "generated/.env").read_text()
+    run("openssl", "verify", "-CAfile", "/opt/uma/pki/ca.crt", "-verify_hostname", "reports.local",
+        APP / "generated/.network/cert.pem")
+    run("uma", "stop", "reports")
+    assert run("systemctl", "show", publisher, "-p", "ActiveState", "--value").strip() == "inactive"
+    run("uma", "start", "reports")
+    assert run("systemctl", "is-active", publisher).strip() == "active"
+    run("uma", "down", "reports", answer="y\n")
+    assert not (UNIT.parent / "reports.service.wants" / publisher).is_symlink()
+    assert run("systemctl", "is-active", "avahi-daemon.service").strip() == "active"
 
 def test_lifecycle(installed: Path, tmp_path: Path) -> None:
     version = json.loads(run("uma", "diag"))["uma"]
