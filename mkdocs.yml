@@ -27,6 +27,12 @@ theme:
     - content.code.copy
     - content.code.annotate
 
+extra_javascript:
+  - assets/installer/installer.js
+
+extra_css:
+  - assets/installer/installer.css
+
 markdown_extensions:
   - admonition
   - attr_list
@@ -37,7 +43,8 @@ markdown_extensions:
       line_spans: __span
       pygments_lang_class: true
   - pymdownx.inlinehilite
-  - pymdownx.snippets
+  - pymdownx.snippets:
+      check_paths: true
   - pymdownx.superfences
   - pymdownx.tabbed:
       alternate_style: true
