@@ -11,6 +11,7 @@ use url::Url;
 
 use super::{Source, Target, Wheel, download, normalize_distribution};
 use crate::files::{digest, protected_file};
+use crate::platform::{ARCH, supports_wheel};
 use crate::reason::{Reason, WithReason};
 use crate::system::command;
 
@@ -111,7 +112,7 @@ impl Index {
             }
             Some((version, file))
         }).max_by_key(|(version, file)| (version.clone(), file.filename.ends_with("-none-any.whl")))
-            .context("No matching Linux x86-64 wheel in PyPI index")?;
+            .with_context(|| format!("No matching Linux {ARCH} wheel in PyPI index"))?;
 
         let mut url = page.join(&file.url)?;
         ensure!(url.origin() == page.origin() && url.username().is_empty() && url.password().is_none()
@@ -161,8 +162,7 @@ impl SimpleFile {
         }
         let parts: Vec<_> = self.filename.strip_suffix(".whl")?.split('-').collect();
         if !(5..=6).contains(&parts.len()) || normalize_distribution(parts[0]).ok()? != package
-            || !parts.last()?.split('.').any(|tag| tag == "any" || tag == "linux_x86_64"
-                || (tag.starts_with("manylinux") && tag.ends_with("_x86_64"))) {
+            || !supports_wheel(&self.filename) {
             return None;
         }
         parts[1].parse().ok()
@@ -197,11 +197,8 @@ impl Release {
         let mut release: Self = serde_json::from_slice(&data)?;
         ensure!(normalize_distribution(&release.info.name)? == package
             && requested.is_none_or(|version| *version == release.info.version), "Unexpected PyPI release");
-        release.urls.retain(|item| !item.yanked && item.filename.strip_suffix(".whl")
-            .and_then(|base| base.rsplit('-').next())
-            .is_some_and(|tags| tags.split('.').any(|tag| tag == "any" || tag == "linux_x86_64"
-                || (tag.starts_with("manylinux") && tag.ends_with("_x86_64")))));
-        ensure!(!release.urls.is_empty(), "No Linux x86-64 wheel for this release");
+        release.urls.retain(|item| !item.yanked && supports_wheel(&item.filename));
+        ensure!(!release.urls.is_empty(), "No Linux {ARCH} wheel for this release");
         Ok(release)
     }
 }

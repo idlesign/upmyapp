@@ -7,7 +7,7 @@ UMA is a lightweight upstaller for self-hosted applications.
 It's designed for Python web services (e.g. on a local network server),
 but you can use it for other applications too.
 
-UMA installs Python applications as `systemd` services on Ubuntu x86-64.
+UMA installs Python applications as `systemd` services on Ubuntu (x86-64 or ARM64).
 
 Use `uma up` to install or update an application. An application can also
 request its own update through its web interface.

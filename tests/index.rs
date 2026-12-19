@@ -1,3 +1,5 @@
+use std::env::consts::ARCH;
+
 use anyhow::Result;
 use serde_json::json;
 use upmyapp::manifest::{Local, Manifest};
@@ -80,6 +82,23 @@ fn selects_private_release_by_version_and_platform() -> Result<()> {
     let requested = "1.9".parse()?;
     assert_eq!(index.select("my-app", Some(&requested), &listing)?.version, requested);
     assert!(index.select("my-app", Some(&"3.0".parse()?), &listing).is_err());
+    Ok(())
+}
+
+#[test]
+fn selects_only_native_linux_wheels() -> Result<()> {
+    let index = Index::try_from("https://packages.example/simple/".to_owned())?;
+    let hash = "a".repeat(64);
+    let foreign = if ARCH == "aarch64" { "x86_64" } else { "aarch64" };
+    let newer = format!("reports-2.0-py3-none-manylinux_2_28_{foreign}.whl");
+    for tag in [format!("linux_{ARCH}"), format!("manylinux_2_28_{ARCH}"),
+        format!("manylinux2014_{ARCH}.manylinux_2_17_{ARCH}.musllinux_1_1_{ARCH}")] {
+        let native = format!("reports-1.0-py3-none-{tag}.whl");
+        let listing = format!(r#"<a href="{native}#sha256={hash}">{native}</a>
+            <a href="{newer}#sha256={hash}">{newer}</a>"#);
+
+        assert_eq!(index.select("reports", None, listing.as_bytes())?.filename, native);
+    }
     Ok(())
 }
 

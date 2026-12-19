@@ -5,6 +5,7 @@ use anyhow::{Result, ensure};
 
 use crate::deploy::Approval;
 use crate::files::{APPS, BINARY, ROOT, digest, lock, secure_directory};
+use crate::platform::{ARCH, is_native_executable};
 use crate::source::download;
 use crate::state::write_atomic;
 
@@ -23,11 +24,12 @@ pub fn verify_installation() -> Result<()> {
 /// Replace the installed executable exclusively, without changing application releases.
 pub fn update() -> Result<()> {
     let _guard = lock(".maintenance", false)?;
-    let url = "https://github.com/idlesign/upmyapp/releases/latest/download/uma-linux-x86_64";
+    let url = format!("https://github.com/idlesign/upmyapp/releases/latest/download/uma-linux-{ARCH}");
     let checksum = String::from_utf8(download(&format!("{url}.sha256"), 512)?)?;
-    let executable = download(url, 64 << 20)?;
-    ensure!(executable.starts_with(b"\x7fELF") && checksum.split_whitespace().next() == Some(&digest(&executable)),
+    let executable = download(&url, 64 << 20)?;
+    ensure!(checksum.split_whitespace().next() == Some(&digest(&executable)),
         "Invalid UMA release checksum");
+    ensure!(is_native_executable(&executable), "Expected a Linux {ARCH} executable");
     write_atomic(Path::new("/opt/uma/uma"), &executable, 0o755)
 }
 

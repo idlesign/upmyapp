@@ -153,6 +153,6 @@ machine mirror.example.org login reader password READ_ONLY_TOKEN
 
 See [curl's `.netrc` documentation](https://everything.curl.dev/usingcurl/netrc.html).
 
-On an isolated network, mirror all prebuilt dependencies and the Linux x86-64
-package for `uv==0.13.16`. Install a compatible Python beforehand:
+On an isolated network, mirror all prebuilt dependencies and the Linux wheel
+for `uv==0.13.16` matching the host (`x86_64` or `aarch64`). Install a compatible Python beforehand:
 uv's Python downloads and UMA's own updates do not use the package index.

@@ -10,6 +10,7 @@ pub mod state;
 mod reason;
 pub use reason::Reason;
 mod files;
+mod platform;
 mod resources;
 mod tls;
 mod restore;

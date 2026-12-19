@@ -44,6 +44,18 @@ fn requires_manifest_in_target_distribution() -> Result<()> {
 }
 
 #[test]
+fn rejects_local_wheels_for_another_architecture() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let foreign = if std::env::consts::ARCH == "aarch64" { "x86_64" } else { "aarch64" };
+    let path = temporary.path().join(format!("reports-1.0-py3-none-linux_{foreign}.whl"));
+    create_wheel(&path, MANIFEST_PATH, MANIFEST)?;
+
+    let error = Wheel::load(&Target::Local(path)).err().unwrap();
+    assert!(error.to_string().contains("Expected a universal or Linux"));
+    Ok(())
+}
+
+#[test]
 fn validates_packaged_manifest_and_service_resources() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let path = temporary.path().join("reports-1.0-py3-none-any.whl");

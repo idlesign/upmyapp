@@ -9,7 +9,8 @@ from its web interface.
 
 ## Install UMA
 
-Tested on Ubuntu 24.04 and 26.04 (x86-64, systemd).
+Use Ubuntu 24.04 or 26.04 with systemd on x86-64 or ARM64.
+On Raspberry Pi, use a 64-bit OS. The installer selects the matching binary.
 
 ```bash
 curl -fsSL https://github.com/idlesign/upmyapp/releases/latest/download/install.sh | sh

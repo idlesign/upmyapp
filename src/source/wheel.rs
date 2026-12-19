@@ -10,6 +10,7 @@ use zip::ZipArchive;
 
 use super::{Index, Source, Target, local, normalize_distribution, pypi};
 use crate::manifest::Manifest;
+use crate::platform::{ARCH, supports_wheel};
 use crate::reason::{Reason, WithReason};
 use crate::system::command;
 
@@ -38,6 +39,7 @@ impl Wheel {
         ensure!(bytes.len() <= 256 << 20 && filename.ends_with(".whl")
             && filename.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.!+".contains(&byte)),
             "Invalid or oversized wheel");
+        ensure!(supports_wheel(filename), "Expected a universal or Linux {ARCH} wheel");
         let mut archive = ZipArchive::new(Cursor::new(&bytes)).context("Invalid wheel archive")?;
         let mut parts = filename.split('-');
         let distribution = normalize_distribution(parts.next().context("Missing distribution")?)?;
