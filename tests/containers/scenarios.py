@@ -399,40 +399,70 @@ def test_network(installed: Path) -> None:
     run("uma", "self-remove", answer="y\n")
     assert not Path("/etc/systemd/system/uma-renew.timer").exists()
 
-def test_mdns(installed: Path, tmp_path: Path) -> None:
-    wheel = create_wheel(tmp_path, "1.0", hooks="network: {}\n", template="REPORT_HOSTS={{ network.hosts }}\n")
-    run("uma", "up", wheel, answer="y\n")
-    # Give the isolated guest a simulated LAN and Avahi utilities.
+@pytest.fixture
+def lan(installed: Path) -> list[str]:
+    # The guest has no network interface other than loopback.
     hostname = Path("/fixture/hostname")
     hostname.write_text("#!/bin/sh\necho 192.0.2.10\n")
     hostname.chmod(0o755)
-    isolated = [
+    return [
         "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
         f"--property=BindReadOnlyPaths={hostname}:/usr/bin/hostname",
     ]
+
+def simulate_conflict() -> Path:
+    resolver = Path("/fixture/conflict")
+    resolver.write_text("#!/bin/sh\necho reports.local 192.0.2.11\n")
+    resolver.chmod(0o755)
+    override = UNIT.parent / "uma-mdns@.service.d/conflict.conf"
+    override.parent.mkdir()
+    override.write_text(f"[Service]\nBindReadOnlyPaths={resolver}:/usr/bin/avahi-resolve-host-name\n")
+    return override
+
+def test_mdns(lan: list[str], tmp_path: Path) -> None:
+    wheel = create_wheel(tmp_path, "1.0", hooks="network: {}\n", template="REPORT_HOSTS={{ network.hosts }}\n")
+    run("uma", "up", wheel, answer="y\n")
     args = ["uma", "configure", "reports", "--set", "network.bind=192.0.2.10", "--set", "network.mdns=true"]
-    run(*isolated, *args, "--set", "network.https=false", error="requires HTTPS")
-    run(*isolated, *args, error="avahi-utils")
-    publish = Path("/usr/bin/avahi-publish")
-    publish.write_text('#!/bin/sh\n[ "$*" = "-a -R reports.local 192.0.2.10" ] || exit 1\nexec sleep infinity\n')
-    publish.chmod(0o755)
-    resolve = Path("/usr/bin/avahi-resolve-host-name")
-    resolve.write_text("#!/bin/sh\necho reports.local 192.0.2.11\n")
-    resolve.chmod(0o755)
-    run("systemd-run", "--unit=avahi-daemon", "/usr/bin/sleep", "infinity")
-    run(*isolated, *args, answer="y\n", error="confirmation in a terminal")
-    terminal = [*isolated, "/usr/bin/script", "-qec", " ".join(args), "/dev/null"]
+    run(*lan, *args, "--set", "network.https=false", error="requires HTTPS")
+    run("systemctl", "stop", "avahi-daemon.service")
+    run(*lan, *args, error="avahi-utils")
+    run("systemctl", "start", "avahi-daemon.service")
+    run(*lan, *args, answer="y\n", error="confirmation in a terminal")
+
+    with pytest.raises(KeyError):
+        pwd.getpwnam("uma-mdns")
+
+    override = simulate_conflict()
+    terminal = [*lan, "/usr/bin/script", "-qec", " ".join(args), "/dev/null"]
     conflict = subprocess.run(terminal, input="y\n", text=True, capture_output=True, timeout=120)
-    assert conflict.returncode == 1 and "uma-mdns@reports" in conflict.stdout
+    assert conflict.returncode == 1 and "uma-mdns@reports" in conflict.stdout, conflict
     assert not (REGISTRY / "local.yml").exists() and not (REGISTRY / "mdns.env").exists()
     check_running("1.0")
-    resolve.write_text("#!/bin/sh\necho reports.local 192.0.2.10\n")
+    override.unlink()
+    template = UNIT.parent / "uma-mdns@.service"
+    template.write_text("[Service]\nExecStart=/usr/bin/false\n")
     run(*terminal, answer="y\n", timeout=120)
     publisher = "uma-mdns@reports.service"
     assert run("systemctl", "is-active", publisher).strip() == "active"
+    pid = int(run("systemctl", "show", publisher, "-p", "MainPID", "--value"))
+    uid = pwd.getpwnam("uma-mdns").pw_uid
+    assert Path(f"/proc/{pid}").stat().st_uid == uid != 0
+    assert json.loads(run("uma", "diag", "reports"))["units"][publisher]["state"] == "active"
     assert "REPORT_HOSTS=reports.local\n" in (APP / "generated/.env").read_text()
     run("openssl", "verify", "-CAfile", "/opt/uma/pki/ca.crt", "-verify_hostname", "reports.local",
         APP / "generated/.network/cert.pem")
+
+    run("systemctl", "restart", "avahi-daemon.service")
+    deadline = time.monotonic() + 20
+
+    while run("avahi-resolve-host-name", "-4", "reports.local").split() != ["reports.local", "192.0.2.10"]:
+
+        if time.monotonic() > deadline:
+            pytest.fail(run("journalctl", "--no-pager", "-u", publisher, "-n", "10"))
+
+        time.sleep(0.1)
+
+    assert int(run("systemctl", "show", publisher, "-p", "MainPID", "--value")) == pid
     run("uma", "stop", "reports")
     assert run("systemctl", "show", publisher, "-p", "ActiveState", "--value").strip() == "inactive"
     run("uma", "start", "reports")
@@ -440,6 +470,32 @@ def test_mdns(installed: Path, tmp_path: Path) -> None:
     run("uma", "down", "reports", answer="y\n")
     assert not (UNIT.parent / "reports.service.wants" / publisher).is_symlink()
     assert run("systemctl", "is-active", "avahi-daemon.service").strip() == "active"
+    assert pwd.getpwnam("uma-mdns").pw_uid == uid
+    run("uma", "self-remove", answer="y\n")
+    assert not template.exists()
+
+    with pytest.raises(KeyError):
+        pwd.getpwnam("uma-mdns")
+
+def test_mdns_failure(lan: list[str], tmp_path: Path) -> None:
+    # Fail the first installation after bootstrap, before the unit list is committed.
+    wheel = create_wheel(tmp_path, "1.0", hooks="network: {}\n")
+    publisher = "uma-mdns@reports.service"
+    run("systemctl", "start", "avahi-daemon.service")
+    simulate_conflict()
+    install = f"uma up {wheel} --set network.bind=192.0.2.10 --set network.mdns=true"
+    failed = subprocess.run([*lan, "/usr/bin/script", "-qec", install, "/dev/null"],
+                            input="y\ny\n", text=True, capture_output=True, timeout=120)
+    assert failed.returncode == 1 and publisher in failed.stdout, failed
+    diag = json.loads(run("uma", "diag", "reports"))
+    assert diag["version_installed"] is None
+    assert "operation_recovery_required" in diag["restrictions"]["update"]
+    assert diag["units"]["reports.service"]["state"] == "inactive"
+    publication = diag["units"][publisher]
+    assert publication["error"] == "exit-code", publication
+    assert publication["msg"] == "ExecStartPost exited with status 1", publication
+    assert publication["msg"] in diag["operations"][0]["result"]["msg"]
+    assert any("Could not verify mDNS name" in line for line in publication["logs"]), publication
 
 def test_lifecycle(installed: Path, tmp_path: Path) -> None:
     version = json.loads(run("uma", "diag"))["uma"]
@@ -479,7 +535,7 @@ def test_lifecycle(installed: Path, tmp_path: Path) -> None:
     diag = json.loads(run("uma", "diag", "reports"))
     assert diag["version_installed"] == "2.0"
     assert diag["updated_at"] == updated_at
-    assert diag["units"]["reports.service"] == {"state": "active", "enabled": True}
+    assert diag["units"]["reports.service"] == {"state": "active", "enabled": True, "error": None, "msg": None}
     assert diag["operations"][0]["status"] == "failed"
     assert diag["operations"][0]["result"]["error"] == "update_downgrade_refused"
 
@@ -505,6 +561,7 @@ def test_services(installed: Path) -> None:
     wheel = create_wheel(installed.parent, "1.0", units={
         "reports-job.service": (
             "[Service]\nUser=reports\nType=oneshot\n"
+            "ExecStartPre=/usr/bin/echo password=hidden\nExecStartPre=/usr/bin/echo starting job\n"
             "ExecStart=/usr/bin/touch /opt/reports/state/triggered\nExecStartPost=/usr/bin/false\n"
         ),
         "reports-job.timer": "[Timer]\nOnActiveSec=1d\n[Install]\nWantedBy=timers.target\n",
@@ -535,7 +592,11 @@ def test_services(installed: Path) -> None:
     assert not (APP / "state/triggered").exists()
 
     run("systemctl", "start", "reports-job.service", error="reports-job.service")
-    assert request_api("diag")["units"]["reports-job.service"]["state"] == "failed"
+    job = request_api("diag")["units"]["reports-job.service"]
+    assert job == {"state": "failed", "enabled": False, "error": "exit-code", "msg": "ExecStartPost exited with status 1"}
+    cli = json.loads(run("uma", "diag"))["apps"]["reports"]["units"]["reports-job.service"]
+    assert cli == {**job, "logs": ["starting job"]}
+    assert "starting job" not in (REGISTRY / "state.json").read_text()
 
 def test_recovery(installed: Path, tmp_path: Path) -> None:
     run("uma", "up", installed, answer="y\n")
@@ -617,7 +678,7 @@ def test_api(installed: Path, tmp_path: Path) -> None:
     run("uma", "up", create_wheel(tmp_path, "2.0"))
     diag = request_api("diag")
     assert diag["version_installed"] == "2.0"
-    assert diag["units"]["reports.service"] == {"state": "inactive", "enabled": False}
+    assert diag["units"]["reports.service"] == {"state": "inactive", "enabled": False, "error": None, "msg": None}
 
 def test_sources(installed: Path, tmp_path: Path) -> None:
     local = REGISTRY / "local.yml"

@@ -190,6 +190,12 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
+    /// Application units being installed, excluding UMA's own socket and template.
+    pub(crate) fn incoming_units(&self) -> impl Iterator<Item = &str> {
+        self.incoming.keys().filter_map(|path| path.strip_prefix("/etc/systemd/system/"))
+            .filter(|unit| !unit.starts_with("uma-"))
+    }
+
     pub(crate) fn active_services(&self) -> Vec<String> {
         self.units.iter().filter(|(name, state)| name.ends_with(".service") && state.active)
             .map(|(name, _)| name.clone()).collect()

@@ -156,6 +156,7 @@ pub fn manage_services(name: &str, action: ServiceAction) -> Result<()> {
         let expected = state.resources.get(&path).context("Unregistered systemd unit")?;
         check_file(Path::new(&path), Some(expected))?;
     }
+    mdns::prepare_mdns(state.network.as_ref())?;
     if action == ServiceAction::Restart {
         stop_units(&state.units)?;
     }

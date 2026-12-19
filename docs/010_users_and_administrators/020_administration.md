@@ -33,8 +33,13 @@ uma configure myapp --set network.mdns=true
 ```
 
 Open `https://myapp.local:8443` on an mDNS-capable client. UMA publishes the
-name while `myapp.service` runs, without editing Avahi configuration.
+name while `myapp.service` runs and reconnects when Avahi restarts.
 With your own name resolution, set `network.hosts='[myapp.local]'` instead.
+
+UMA creates one system account (`uma-mdns`) for all publishers and leaves
+Avahi configuration untouched. After updating UMA, run `uma restart myapp`
+to use the new publisher template. Use `systemctl edit uma-mdns@.service`
+for overrides: UMA replaces the template but keeps drop-ins.
 
 !!! warning "Cookie isolation"
     Ports do not separate cookies. Use distinct names and host-only cookies

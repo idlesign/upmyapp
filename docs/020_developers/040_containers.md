@@ -22,7 +22,8 @@ UBUNTU_VERSION=26.04 tests/containers/run.sh sources index
 | `approval` | Interrupt either installation prompt and check that no application files or registry entries remain. |
 | `restore` | Restore data, settings and secrets before bootstrap and reject restores on updates. |
 | `network` | Apply settings offline, renew certificates and roll back failed restarts. |
-| `mdns` | Publish an application name and detect conflicts with simulated Avahi utilities. |
+| `mdns` | Publish a name with Avahi, reconnect after a restart and roll back a simulated name conflict. |
+| `mdns_failure` | Diagnose a publisher failure during initial installation. |
 | `services` | Stop, start and restart services and their triggers. |
 | `recovery` | Fail before stopping services and after modifying shared data. |
 | `api` | Check rejection codes, disable updates and preserve a stopped service. |

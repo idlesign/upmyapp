@@ -98,6 +98,7 @@ impl Deployment {
         if renew_only && !certs.changed() {
             return Ok(());
         }
+        mdns::prepare_mdns(network)?;
         let env = self.app.join("generated/.env");
         let current = fs::read_to_string(&env)?;
         let rendered = if renew_only {
@@ -108,6 +109,7 @@ impl Deployment {
             prepare_env(&manifest, &template, &self.app, gid, &Backup::default(), network)?
         };
         if !certs.changed() && current == rendered && config.network == self.state.network {
+            mdns::check_publication(&self.name, network)?;
             return self.save_configuration(config);
         }
         for (path, expected) in &self.state.resources {

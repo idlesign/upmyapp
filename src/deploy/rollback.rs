@@ -74,6 +74,7 @@ impl Deployment {
                 remove_file(&self.directory.join(name))?;
             }
         }
+        mdns::prepare_mdns(self.state.network.as_ref())?;
         mdns::set_mdns(&self.name, self.state.network.as_ref())?;
         if checkpoint.configuration_only {
             let (_, gid) = account(&self.name)?;
@@ -130,12 +131,9 @@ impl Deployment {
             }
             if self.state.recovery_required {
                 write_atomic(&self.app.join(".blocked"), b"", 0o600)?;
-                let incoming: Vec<_> = checkpoint.incoming.keys().filter_map(|path| {
-                    path.strip_prefix("/etc/systemd/system/").filter(|unit| !unit.starts_with("uma-")).map(str::to_owned)
-                }).collect();
-                for unit in incoming {
-                    if Path::new("/etc/systemd/system").join(&unit).exists()
-                        && let Err(error) = control(&["stop", &unit]) {
+                for unit in checkpoint.incoming_units() {
+                    if Path::new("/etc/systemd/system").join(unit).exists()
+                        && let Err(error) = control(&["stop", unit]) {
                         diagnostic.push_str(&format!("; {error}"));
                     }
                 }

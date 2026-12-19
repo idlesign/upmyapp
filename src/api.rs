@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -80,7 +81,7 @@ impl Request {
     }
 }
 
-fn describe(name: &str) -> Result<Value> {
+fn describe(name: &str, include_logs: bool) -> Result<Value> {
     validate_name(name)?;
     let directory = Path::new(APPS).join(name);
     secure_directory(&directory)?;
@@ -95,13 +96,20 @@ fn describe(name: &str) -> Result<Value> {
         }
     }
     let running = state.operations.first().is_some_and(|item| item.status == "running");
+    let mut names: BTreeSet<_> = state.units.iter().cloned().collect();
+    if let Some(checkpoint) = &state.checkpoint {
+        names.extend(checkpoint.incoming_units().map(str::to_owned));
+    }
+    if directory.join("mdns.env").is_file() {
+        names.insert(format!("uma-mdns@{name}.service"));
+    }
     let mut units = serde_json::Map::new();
-    for unit in &state.units {
-        let description = match unit_status(unit) {
-            Ok((state, enabled)) => json!({"state": state, "enabled": enabled}),
-            Err(_) => json!({"state": "unavailable", "enabled": null}),
+    for unit in names {
+        let description = match unit_status(&unit, include_logs) {
+            Ok(status) => json!(status),
+            Err(_) => json!({"state": "unavailable", "enabled": null, "error": null, "msg": null}),
         };
-        units.insert(unit.clone(), description);
+        units.insert(unit, description);
     }
     let mut restrictions = Vec::new();
     match Local::load(&directory) {
@@ -140,7 +148,7 @@ fn describe(name: &str) -> Result<Value> {
 /// Administrative diagnostics. An API peer never has access to the full inventory.
 pub fn diagnose(name: Option<&str>) -> Result<Value> {
     if let Some(name) = name {
-        return describe(name);
+        return describe(name, true);
     }
     let mut applications = serde_json::Map::new();
     if Path::new(APPS).try_exists()? {
@@ -151,7 +159,7 @@ pub fn diagnose(name: Option<&str>) -> Result<Value> {
                 continue;
             }
             let name = item.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid registry entry"))?;
-            let description = describe(&name).unwrap_or_else(|error| {
+            let description = describe(&name, true).unwrap_or_else(|error| {
                 json!({"error":Reason::from_error(&error), "msg":"Invalid installation"})
             });
             applications.insert(name, description);
@@ -198,7 +206,7 @@ fn dispatch(name: &str, stream: &UnixStream) -> Result<(Value, Option<Work>)> {
         Reason::RequestDenied.error("Service account changed"));
     let request = read_request(stream).with_reason(Reason::RequestInvalid)?;
     if request == Request::Diag {
-        return Ok((describe(name)?, None));
+        return Ok((describe(name, false)?, None));
     }
 
     // Opening a deployment can reconcile an interrupted operation. Check permission first.

@@ -149,6 +149,7 @@ impl Deployment {
         let network = config.network.as_ref();
         self.reserve(layout.files.keys().cloned())?;
         self.preflight(&wheel, &layout, &summary, approval)?;
+        mdns::prepare_mdns(network)?;
         if previous.is_none() {
             // Paths may have been occupied while the administrator was reviewing the prompts.
             ensure!(!self.app.try_exists()?, "Installation path already occupied");
@@ -175,7 +176,7 @@ impl Deployment {
             }
         }
         if previous.is_none() {
-            let (uid, gid) = create_account(&self.app, &self.name)?;
+            let (uid, gid) = create_account(&self.app.join("state"), &self.name)?;
             self.state.account_uid = Some(uid.as_raw());
             self.state.save(&self.directory)?;
             backup.initialize(&self.app, uid, gid)?;

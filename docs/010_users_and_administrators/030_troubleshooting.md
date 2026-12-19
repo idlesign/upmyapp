@@ -1,8 +1,18 @@
-# Troubleshoot an update
+# Troubleshoot installation and updates
 
-Run `uma diag myapp`. In `operations`, find the latest `update` or `update_check`.
+Run `uma diag myapp`. In `operations`, find the latest `install`, `update` or `update_check`.
 Check its `status`, `stage`, [`result.error`](../020_developers/030_api.md#failure-codes)
 and `result.msg`.
+
+For a startup failure, check `units` for the application and its mDNS publisher
+(`uma-mdns@myapp.service`), even if installation did not finish. Unlike the
+operation history, `state`, `error` and `msg` reflect the current systemd status.
+
+!!! warning
+    For failed units, the CLI includes up to five journal messages from that
+    invocation in `logs` (256 characters each). Review them before sharing:
+    application logs may contain sensitive data. UMA does not store them or
+    send them to applications.
 
 ## Why can't I update `myapp` from its web interface?
 

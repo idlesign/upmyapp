@@ -1,7 +1,7 @@
 ARG UBUNTU_VERSION=24.04
 FROM ubuntu:${UBUNTU_VERSION} AS system
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates curl dbus openssl python3-pytest systemd-sysv \
+    avahi-daemon avahi-utils ca-certificates curl dbus openssl python3-pytest systemd-sysv \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /fixture
 RUN curl -qfsSL --proto '=https' https://github.com/astral-sh/uv/releases/download/0.13.16/uv-x86_64-unknown-linux-gnu.tar.gz -o uv.tar.gz \

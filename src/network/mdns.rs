@@ -17,11 +17,18 @@ pub(crate) fn check_mdns(app: &str, units: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Prepare shared resources after approval, before any hooks or service interruptions.
+pub(crate) fn prepare_mdns(network: Option<&Network>) -> Result<()> {
+    if network.is_some_and(|settings| settings.mdns) {
+        install_mdns_unit()?;
+    }
+    Ok(())
+}
+
 pub(crate) fn set_mdns(app: &str, network: Option<&Network>) -> Result<()> {
     let unit = format!("uma-mdns@{app}.service");
     let path = Path::new(APPS).join(app).join("mdns.env");
     if let Some(settings) = network.filter(|settings| settings.mdns) {
-        install_mdns_unit()?;
         let data = format!("HOST={}\nADDRESS={}\n", app_host(app), settings.bind);
         write_atomic(&path, data.as_bytes(), 0o600)?;
         control(&["enable", &unit])?;
