@@ -10,13 +10,13 @@ let users request updates without opening a terminal.
 
 ## Install UMA
 
-On Ubuntu (x86-64 or ARM64), run:
+On Linux (x86-64 or ARM64) with glibc and `systemd`, run:
 
 ```bash
 curl -fsSL https://github.com/idlesign/upmyapp/releases/latest/download/install.sh | sh
 ```
 
-You can also [build UMA from source](https://upmyapp.readthedocs.io/en/latest/#build-from-source).
+You can also [build UMA from source](https://github.com/idlesign/upmyapp/blob/main/INSTALL.md#build-from-source).
 
 ## [Documentation](https://upmyapp.readthedocs.io/)
 

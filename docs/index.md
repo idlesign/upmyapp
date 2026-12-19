@@ -16,12 +16,7 @@ On Raspberry Pi, use a 64-bit OS. The installer selects the matching binary.
 curl -fsSL https://github.com/idlesign/upmyapp/releases/latest/download/install.sh | sh
 ```
 
-## Build from source
-
-```bash
-cargo build --release --locked
-sh install.sh ./target/release/uma
-```
+You can also [build UMA from source](https://github.com/idlesign/upmyapp/blob/main/INSTALL.md#build-from-source).
 
 ## Where to start
 
