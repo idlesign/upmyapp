@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 
 if [ "$#" -eq 0 ]; then
-    set -- uv lifecycle approval restore network mdns services recovery api sources index index_auth
+    set -- self_update uv lifecycle approval restore network mdns services recovery api sources index index_auth
 fi
 
 versions=${UBUNTU_VERSION:-"24.04 26.04"}

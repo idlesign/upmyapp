@@ -105,12 +105,22 @@ pub(crate) fn grant_read(path: &Path, group: Gid, mode: u32) -> Result<()> {
 
 /// Persist the file before publishing its name and then persist the directory.
 pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
+    write_atomic_checked(path, data, mode, |_| Ok(()))
+}
+
+/// Check the staged file before replacing the current one.
+pub(crate) fn write_atomic_checked<T>(
+    path: &Path, data: &[u8], mode: u32, check: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
     let directory = path.parent().context("Invalid file path")?;
     let mut temporary = NamedTempFile::new_in(directory)?;
     temporary.write_all(data)?;
     temporary.as_file().set_permissions(Permissions::from_mode(mode))?;
     temporary.as_file().sync_all()?;
+    // Close the writable descriptor so the check can execute a staged binary.
+    let temporary = temporary.into_temp_path();
+    let result = check(&temporary)?;
     temporary.persist(path)?;
     File::open(directory)?.sync_all()?;
-    Ok(())
+    Ok(result)
 }

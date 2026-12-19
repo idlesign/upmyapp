@@ -16,6 +16,7 @@ UBUNTU_VERSION=26.04 tests/containers/run.sh sources index
 
 | Scenario | What it checks |
 |---|---|
+| `self_update` | Report both UMA versions and keep the installed binary if the candidate cannot report its version. |
 | `uv` | Fall back to GitHub for uv only if the public PyPI download fails. |
 | `lifecycle` | Cancel, install, update, reject a downgrade and remove the application and UMA. |
 | `approval` | Interrupt either installation prompt and check that no application files or registry entries remain. |

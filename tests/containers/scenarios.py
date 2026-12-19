@@ -111,6 +111,34 @@ def installed(package: Path) -> Path:
     shutil.copy("/fixture/uv-0.13.16", tools)
     return package
 
+def test_self_update(package: Path, tmp_path: Path) -> None:
+    curl = tmp_path / "curl"
+    curl.write_text("""#!/bin/sh
+for url do :; done
+case "$url" in
+    *.sha256) sha256sum /fixture/candidate ;;
+    *) cat /fixture/candidate ;;
+esac
+""")
+    curl.chmod(0o755)
+    command = [
+        "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+        f"--property=BindReadOnlyPaths={curl}:/usr/bin/curl", "/usr/local/bin/uma", "self-update",
+    ]
+    installed = Path("/opt/uma/uma")
+    inode = installed.stat().st_ino
+    version = run("uma", "--version").strip().removeprefix("uma ")
+    candidate = Path("/fixture/candidate")
+
+    shutil.copy("/usr/bin/true", candidate)
+    run(*command, error="Invalid UMA version output")
+    assert installed.stat().st_ino == inode
+
+    shutil.copy("/fixture/uma", candidate)
+    assert run(*command).strip() == f"UMA: {version} -> {version}"
+    assert installed.stat().st_ino != inode
+    assert run("uma", "--version").strip() == f"uma {version}"
+
 def test_uv(package: Path, tmp_path: Path) -> None:
     curl = tmp_path / "curl"
     curl.write_text("""#!/bin/sh

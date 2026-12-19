@@ -14,6 +14,8 @@ COPY Cargo.toml Cargo.lock build.rs ./
 COPY src/ src/
 COPY tests/*.rs tests/
 RUN cargo build --locked
+# Keep the self-update download and checksum check small under QEMU.
+RUN strip target/debug/uma
 
 FROM system AS guest
 COPY --from=build /build/target/debug/uma /fixture/uma

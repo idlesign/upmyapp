@@ -139,7 +139,11 @@ fn run() -> Result<()> {
         ["start", name] => deploy::manage_services(name, ServiceAction::Start)?,
         ["restart", name] => deploy::manage_services(name, ServiceAction::Restart)?,
         ["down", name] => deploy::down(name, &mut Terminal)?,
-        ["self-update"] => maintenance::update()?,
+        ["self-update"] => {
+            let version = maintenance::update()?;
+            println!("UMA: {} -> {version}", upmyapp::VERSION);
+            return Ok(());
+        }
         ["self-remove"] => maintenance::remove(&mut Terminal)?,
         _ => bail!("{HELP}"),
     }

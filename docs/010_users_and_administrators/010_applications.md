@@ -104,6 +104,6 @@ instead of running the job immediately.
 
 ## Maintain UMA
 
-- `uma self-update` updates UMA without changing installed applications.
+- `uma self-update` updates UMA and shows the previous and new versions. Installed applications are unchanged.
 - `uma self-remove` requires an empty application registry. It deletes UMA,
   its managed Python installations, uv and the local certificate authority.
