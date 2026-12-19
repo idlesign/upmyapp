@@ -40,7 +40,7 @@ pub fn down(name: &str, approval: &mut dyn Approval) -> Result<()> {
     }
     approval.confirm(&format!("Stop {:?}, delete /opt/{name} including ALL application data, \
         registered resources and the service account?", state.units))?;
-    let release = state.version.as_ref().map(|version| app.join("releases").join(version.to_string()));
+    let release = state.installed_release().map(|id| app.join("releases").join(id));
     let socket = format!("uma-{name}.socket");
     state.begin(Origin::Cli, "remove", None)?;
     state.enter(directory, Stage::PkgRemove)?;

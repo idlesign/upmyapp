@@ -42,6 +42,7 @@ fn run() -> Result<()> {
         .map(|value| value.into_string().map_err(|_| anyhow::anyhow!("Expected UTF-8 arguments")))
         .collect::<Result<Vec<_>>>()?;
     let parts: Vec<_> = arguments.iter().map(String::as_str).collect();
+    let mut installation = None;
     let mut restore = Restore::default();
     let mut settings = Vec::new();
     match parts.as_slice() {
@@ -63,12 +64,20 @@ fn run() -> Result<()> {
                 upmyapp::manifest::validate_name(target)?;
                 false
             } else {
-                !matches!(target.parse::<Target>()?, Target::Registered(_))
+                installation = Some(target.parse::<Target>()?);
+                !matches!(installation, Some(Target::Registered(_)))
             };
             for pair in options.chunks(2) {
                 let [option, path] = pair else { bail!("Missing path or value for {}", pair[0]) };
                 if *option == "--set" {
                     settings.push(*path);
+                    continue;
+                }
+                if *option == "--with" {
+                    let Some(Target::GitHub(github)) = &mut installation else {
+                        bail!("--with requires a gh: installation");
+                    };
+                    github.add_dependency(path)?;
                     continue;
                 }
                 ensure!(install, "Restore options require a new installation");
@@ -118,7 +127,8 @@ fn run() -> Result<()> {
     }
     maintenance::verify_installation()?;
     match parts.as_slice() {
-        ["up", target, ..] => deploy::up(target.parse()?, restore, overrides, &mut Terminal)?,
+        ["up", ..] => deploy::up(installation.ok_or_else(|| anyhow::anyhow!("Missing target"))?,
+            restore, overrides, &mut Terminal)?,
         ["configure", name, ..] => configure::configure(name, overrides, &mut Terminal)?,
         ["stop", name] => deploy::manage_services(name, ServiceAction::Stop)?,
         ["start", name] => deploy::manage_services(name, ServiceAction::Start)?,

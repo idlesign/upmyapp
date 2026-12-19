@@ -3,6 +3,7 @@ Usage:
          [--restore /directory | --restore-state /directory --restore-env /file --restore-generated /directory]
          (new installations only; individual restore options can be used separately)
          [--set key=value ...]
+  uma up gh:owner/repository[@ref] [--with gh:owner/dependency[@ref] ...] [--set key=value ...]
   uma up <application> [--set key=value ...]
   uma configure <application> [--set key=value ...]
   uma stop <application>

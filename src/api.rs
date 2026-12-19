@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+use pep440_rs::Version;
 use serde::{Deserialize, Deserializer, de::MapAccess, de::Visitor};
 use serde_json::{Value, json};
 
@@ -22,8 +23,7 @@ use crate::system::systemd::unit_status;
 #[derive(Debug, PartialEq)]
 pub enum Request {
     Diag,
-    Check,
-    Update,
+    Update { check_only: bool, version: Option<Version> },
 }
 
 #[derive(Deserialize)]
@@ -58,12 +58,15 @@ where
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Parameters {
-    #[serde(default, deserialize_with = "read_boolean")]
+    #[serde(default, deserialize_with = "read_present")]
     check_only: Option<bool>,
+    #[serde(default, deserialize_with = "read_present")]
+    version: Option<Version>,
 }
 
-fn read_boolean<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
-    bool::deserialize(input).map(Some)
+// Missing fields have defaults, but an explicit null must be rejected.
+fn read_present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
 }
 
 impl Request {
@@ -72,10 +75,10 @@ impl Request {
         let mut parser = serde_json::Deserializer::from_slice(line);
         let request: Envelope = read_object(&mut parser).context("Invalid request")?;
         parser.end().context("Unexpected data after request")?;
-        match (request.action.as_str(), request.params.check_only) {
-            ("diag", None) => Ok(Self::Diag),
-            ("update", Some(true)) => Ok(Self::Check),
-            ("update", None | Some(false)) => Ok(Self::Update),
+        let Parameters { check_only, version } = request.params;
+        match request.action.as_str() {
+            "diag" if check_only.is_none() && version.is_none() => Ok(Self::Diag),
+            "update" => Ok(Self::Update { check_only: check_only.unwrap_or(false), version }),
             _ => bail!("Unknown operation or unexpected parameters"),
         }
     }
@@ -136,13 +139,17 @@ fn describe(name: &str, include_logs: bool) -> Result<Value> {
     } else if state.recovery_required {
         restrictions.push(Reason::OperationRecoveryRequired);
     }
-    Ok(json!({
+    let mut description = json!({
         "name": name, "version_installed": state.version, "updated_at": state.updated_at,
         "distribution": state.distribution,
         "source_type": if index.is_some() { "pypi" } else { "local" }, "source_url": index,
         "units": units, "operations": state.operations,
         "restrictions": {"update": restrictions}
-    }))
+    });
+    if !state.revisions.is_empty() {
+        description["revisions"] = json!(state.revisions);
+    }
+    Ok(description)
 }
 
 /// Administrative diagnostics. An API peer never has access to the full inventory.
@@ -192,8 +199,8 @@ fn send(mut stream: &UnixStream, response: &Value) -> Result<()> {
 }
 
 enum Work {
-    Check(Deployment),
-    Update(Deployment),
+    Check(Deployment, Option<Version>),
+    Update(Deployment, Option<Version>),
 }
 
 fn dispatch(name: &str, stream: &UnixStream) -> Result<(Value, Option<Work>)> {
@@ -205,9 +212,9 @@ fn dispatch(name: &str, stream: &UnixStream) -> Result<(Value, Option<Work>)> {
     ensure!(State::load(&directory)?.account_uid == Some(uid.as_raw()),
         Reason::RequestDenied.error("Service account changed"));
     let request = read_request(stream).with_reason(Reason::RequestInvalid)?;
-    if request == Request::Diag {
+    let Request::Update { check_only, version } = request else {
         return Ok((describe(name, false)?, None));
-    }
+    };
 
     // Opening a deployment can reconcile an interrupted operation. Check permission first.
     load_update_policy(&directory)?;
@@ -217,10 +224,10 @@ fn dispatch(name: &str, stream: &UnixStream) -> Result<(Value, Option<Work>)> {
         Reason::UpdateApprovalRequired.error("Source change requires administrator approval"));
     deployment.state.source.index()
         .ok_or_else(|| Reason::SourceNotConfigured.error("Local installation requires a wheel"))?;
-    let (id, work) = if request == Request::Check {
-        (deployment.begin_check()?, Work::Check(deployment))
+    let (id, work) = if check_only {
+        (deployment.begin_check()?, Work::Check(deployment, version))
     } else {
-        (deployment.begin_update(Origin::Api)?, Work::Update(deployment))
+        (deployment.begin_update(Origin::Api)?, Work::Update(deployment, version))
     };
     Ok((json!({"id": id, "error": null, "msg": null}), Some(work)))
 }
@@ -241,8 +248,8 @@ pub fn serve(name: &str, stream: UnixStream) -> Result<()> {
     let delivery = send(&stream, &reply);
     drop(stream);
     match work {
-        Some(Work::Check(mut deployment)) => deployment.check_update()?,
-        Some(Work::Update(mut deployment)) => deployment.update(Default::default(), &mut NoApproval)?,
+        Some(Work::Check(mut deployment, version)) => deployment.check_update(version.as_ref())?,
+        Some(Work::Update(mut deployment, version)) => deployment.update(version, Default::default(), &mut NoApproval)?,
         None => (),
     }
     delivery

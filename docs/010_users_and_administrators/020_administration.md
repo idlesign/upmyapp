@@ -143,8 +143,9 @@ UMA selects one index, in this order:
 2. The publisher's `sources.pypi` in `uma.yml`.
 3. The index used to download the package.
 
-For a local package with neither setting, UMA uses public PyPI for dependencies
-but does not register an update index.
+Without either setting, GitHub builds keep the approved index. A first
+install from GitHub or a local wheel uses public PyPI for dependencies
+but registers no update index. GitHub build tools always use public PyPI.
 
 If UMA cannot download `uv` from public PyPI, it tries the same version from
 [Astral's GitHub releases](https://github.com/astral-sh/uv/releases).

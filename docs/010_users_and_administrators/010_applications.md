@@ -79,9 +79,27 @@ If `uma diag myapp` shows `"source_url": null`, supply a newer package instead:
 uma up ./myapp-1.1-py3-none-any.whl
 ```
 
-UMA skips reinstalling the same version but still applies settings. Downgrades are rejected.
+UMA skips reinstalling the same regular release but still applies settings.
+Downgrades are rejected.
 
 If the update fails, see [Troubleshoot an update](030_troubleshooting.md).
+
+## Test a GitHub revision
+
+```bash
+uma up gh:owner/myapp
+uma up gh:owner/myapp@feature/example --with gh:owner/mylib@main
+```
+
+!!! warning
+    Use only trusted public repositories. Installed services may run as root.
+
+Append `@branch`, `@tag` or `@commit` to override the default branch.
+Repeat `--with` for dependencies. Each repository needs a root `pyproject.toml`.
+
+Changing any commit listed in `uma diag myapp` under `revisions` triggers
+a reinstall. Run `uma up myapp` to return to the configured index, even
+at the same version.
 
 ## Stop, start or restart an application
 

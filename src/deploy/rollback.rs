@@ -100,11 +100,11 @@ impl Deployment {
             ensure!(digest(&data) == *hash, "Invalid backup");
             write_atomic(Path::new(path), &data, 0o644)?;
         }
-        if let Some(version) = &self.state.version {
+        if let Some(id) = self.state.installed_release() {
             let (_, gid) = account(&self.name)?;
             write_env(&self.app.join("generated/.env"), &fs::read_to_string(backup.join("env"))?, gid)?;
             write_atomic(&self.directory.join("uma.yml"), &fs::read(backup.join("manifest"))?, 0o600)?;
-            switch_release(&self.app, &version.to_string())?;
+            switch_release(&self.app, &id)?;
         }
         control(&["daemon-reload"])?;
         enable_units(&self.state.units, &checkpoint.units)?;
@@ -141,17 +141,25 @@ impl Deployment {
                 self.state.checkpoint = None;
             }
         }
+        let pending = if self.state.recovery_required { None } else { self.state.pending_release.take() };
         self.state.finish(Some((reason, &diagnostic)))?;
         self.state.save(&self.directory)?;
         if !self.state.recovery_required {
             self.clean_backup()?;
             remove_file(&self.app.join("generated/.candidate"))?;
-            if let Some(target) = self.state.operations.first()
+            // Before pending_release existed, every candidate had a strictly newer version.
+            let candidate = pending.or_else(|| self.state.operations.first()
                 .filter(|operation| !matches!(operation.stage, Stage::EnvPrepare | Stage::PkgValidate | Stage::PkgDownload))
-                .and_then(|operation| operation.result.version_new.as_ref()) {
-                if self.state.version.as_ref().is_none_or(|version| target > version)
-                    && self.release(target).try_exists()? {
-                    fs::remove_dir_all(self.release(target))?;
+                .and_then(|operation| operation.result.version_new.as_ref())
+                .filter(|target| self.state.version.as_ref().is_none_or(|version| *target > version))
+                .map(ToString::to_string));
+            if let Some(id) = candidate {
+                ensure!(id.starts_with(|letter: char| letter.is_ascii_alphanumeric())
+                    && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.!+".contains(&byte))
+                    && self.state.installed_release().as_ref() != Some(&id), "Invalid pending release");
+                let path = self.release(&id);
+                if path.try_exists()? {
+                    fs::remove_dir_all(path)?;
                 }
             }
         }

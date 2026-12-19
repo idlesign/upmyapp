@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::Result;
+use sha2::{Digest, Sha256};
 use upmyapp::source::{Index, Target, Wheel};
 use upmyapp::Reason;
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -13,6 +14,10 @@ const MANIFEST_PATH: &str = "reports-1.0.dist-info/extra_metadata/uma/uma.yml";
 const MANIFEST: &str = "name: reports\ncomponents:\n  reports:\n    cmd: serve\n";
 
 fn create_wheel(path: &Path, resource: &str, manifest: &str) -> Result<()> {
+    write_wheel(path, "reports", &[(resource, manifest)])
+}
+
+fn write_wheel(path: &Path, package: &str, resources: &[(&str, &str)]) -> Result<()> {
     let mut archive = ZipWriter::new(File::create(path)?);
     let mut record = String::new();
     for (name, data) in [
@@ -20,13 +25,14 @@ fn create_wheel(path: &Path, resource: &str, manifest: &str) -> Result<()> {
         ("reports-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: reports\nVersion: 1.0\nRequires-Python: >=3.10\n\n"),
         ("reports-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"),
         ("reports-1.0.dist-info/entry_points.txt", "[console_scripts]\nreports = reports:serve\n"),
-        (resource, manifest),
-    ] {
-        archive.start_file(name, SimpleFileOptions::default())?;
+    ].into_iter().chain(resources.iter().copied()) {
+        let name = name.replace("reports", package);
+        let data = data.replace("reports", package);
+        archive.start_file(name.as_str(), SimpleFileOptions::default())?;
         archive.write_all(data.as_bytes())?;
         record.push_str(&format!("{name},,\n"));
     }
-    archive.start_file("reports-1.0.dist-info/RECORD", SimpleFileOptions::default())?;
+    archive.start_file(format!("{package}-1.0.dist-info/RECORD"), SimpleFileOptions::default())?;
     archive.write_all(record.as_bytes())?;
     archive.finish()?;
     Ok(())
@@ -90,7 +96,8 @@ fn installs_local_wheel_in_an_isolated_release() -> Result<()> {
     let uv = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|dir| dir.join("uv")).find(|file| file.is_file()).unwrap();
     let executable = base.join("offline-uv");
-    fs::write(&executable, format!("#!/bin/sh\nexec \"{}\" --offline --no-managed-python \"$@\"\n", uv.display()))?;
+    fs::write(&executable, format!(
+        "#!/bin/sh\nexport UV_OFFLINE=1 UV_FIND_LINKS=\"$(dirname \"$0\")\"\nexec \"{}\" --no-managed-python \"$@\"\n", uv.display()))?;
     fs::set_permissions(&executable, Permissions::from_mode(0o755))?;
 
     let release = base.join("release");
@@ -101,5 +108,47 @@ fn installs_local_wheel_in_an_isolated_release() -> Result<()> {
     let python = fs::read_dir(release.join("lib"))?.next().unwrap()?.path();
     assert_eq!(fs::read(python.join("site-packages/reports-1.0.dist-info/extra_metadata/uma/uma.yml"))?,
         wheel.resources["uma.yml"]);
+
+    let lock_path = "reports-1.0.dist-info/extra_metadata/uma/uv.lock";
+    let lock = r#"version = 1
+revision = 5
+requires-python = ">=3.10"
+
+[[package]]
+name = "reports"
+version = "1.0"
+source = { editable = "." }
+"#;
+    let install = |data: &str, destination: &str| -> Result<()> {
+        write_wheel(&path, "reports", &[(MANIFEST_PATH, MANIFEST), (lock_path, data)])?;
+        let package = Wheel::load(&Target::Local(path.clone()))?;
+        assert!(!package.resources.contains_key("uv.lock"));
+        package.prepare(&executable, &base.join("python"), &base.join(destination), &Index::default())
+    };
+    install(lock, "locked")?;
+    assert!(base.join("locked/bin/reports").is_file());
+    for invalid in ["broken", &lock.replace("reports", "another")] {
+        assert!(install(invalid, "invalid").unwrap_err().to_string().contains("Cannot export uv.lock"));
+        assert!(!base.join("invalid").exists());
+    }
+    let local = format!(r#"{lock}dependencies = [{{ name = "other" }}]
+
+[[package]]
+name = "other"
+version = "1.0"
+source = {{ editable = "../other" }}
+"#);
+    assert!(install(&local, "invalid").unwrap_err().to_string().contains("pinned registry"));
+
+    let filename = "other-1.0-py3-none-any.whl";
+    let library = base.join(filename);
+    write_wheel(&library, "other", &[])?;
+    let checksum = format!("{:x}", Sha256::digest(fs::read(library)?));
+    let registry = local.replace(r#"{ editable = "../other" }"#, &format!(r#"{{ registry = "https://pypi.org/simple" }}
+wheels = [{{ url = "https://files.pythonhosted.org/{filename}", hash = "sha256:{checksum}" }}]"#));
+    install(&registry, "pinned")?;
+    assert!(base.join("pinned/bin/other").is_file());
+    let tampered = registry.replace(&checksum, &"0".repeat(64));
+    assert!(install(&tampered, "tampered").unwrap_err().to_string().contains("uv pip failed"));
     Ok(())
 }

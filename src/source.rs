@@ -1,5 +1,7 @@
 //! Explicit installation targets and the single approved source for future updates.
+mod github;
 mod local;
+mod lockfile;
 pub mod pypi;
 mod uv;
 mod wheel;
@@ -14,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::manifest::validate_name;
 use crate::system::command;
 
+pub use github::GitHub;
 pub use local::validate;
 pub use pypi::Index;
 pub(crate) use uv::install_uv;
@@ -24,12 +27,16 @@ pub enum Target {
     Registered(String),
     PyPi { package: String, version: Option<Version>, index: Index },
     Local(PathBuf),
+    GitHub(GitHub),
 }
 
 impl FromStr for Target {
     type Err = anyhow::Error;
 
     fn from_str(value: &str) -> Result<Self> {
+        if value.starts_with("gh:") {
+            return Ok(Self::GitHub(GitHub::parse(value)?));
+        }
         if let Some(requirement) = value.strip_prefix("pypi:") {
             return pypi::parse(requirement);
         }

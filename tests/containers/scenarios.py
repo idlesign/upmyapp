@@ -622,7 +622,7 @@ def test_recovery(installed: Path, tmp_path: Path) -> None:
     run("uma", "up", installed, error="Manual recovery required")
     run("uma", "down", "reports", answer="y\n", error="Manual recovery required before removal")
 
-def request_api(action: str, **params: bool) -> dict:
+def request_api(action: str, **params: bool | str) -> dict:
     client = """
 import socket
 import sys
@@ -723,11 +723,105 @@ def wait_for_operation(operation_id: str) -> dict:
         assert time.monotonic() < deadline
         time.sleep(1)
 
+def test_github(installed: Path, tmp_path: Path) -> None:
+    library = tmp_path / "libdemo-1.0-py3-none-any.whl"
+    info = "libdemo-1.0.dist-info"
+
+    with ZipFile(library, "w") as archive:
+        archive.writestr("libdemo.py", "value = 1\n")
+        archive.writestr(f"{info}/METADATA", "Metadata-Version: 2.1\nName: libdemo\nVersion: 1.0\n\n")
+        archive.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        archive.writestr(f"{info}/RECORD", "".join(f"{name},,\n" for name in [*archive.namelist(), f"{info}/RECORD"]))
+
+    def publish(wheel: Path, sha: str, lock: str = "") -> None:
+
+        with ZipFile(tmp_path / f"{sha}.zip", "w") as archive:
+            archive.write(wheel, f"source/{wheel.name}")
+            archive.writestr("source/pyproject.toml", '[build-system]\nrequires=[]\nbuild-backend="backend"\nbackend-path=["."]\n')
+            archive.writestr("source/backend.py", """import os
+import shutil
+from pathlib import Path
+
+def build_wheel(wheel_directory, *args, **kwargs):
+    assert os.geteuid() != 0
+    wheel = next(Path(".").glob("*.whl"))
+    shutil.copy(wheel, wheel_directory)
+    return wheel.name
+""")
+
+            if lock:
+                archive.writestr("source/uv.lock", lock)
+
+    main = "a" * 40
+    first = "b" * 40
+    second = "c" * 40
+    publish(installed, main, """version = 1
+revision = 5
+requires-python = ">=3.12"
+
+[[package]]
+name = "reports"
+version = "1.0"
+source = { editable = "." }
+dependencies = [{ name = "libdemo" }]
+
+[[package]]
+name = "libdemo"
+version = "1.0"
+source = { editable = "../libdemo" }
+""")
+    publish(library, first)
+    publish(library, second)
+    curl = tmp_path / "curl"
+    curl.write_text(f"""#!/bin/sh
+for url do :; done
+case "$url" in
+    https://api.github.com/repos/org/app/commits/HEAD) echo '{{"sha":"{main}"}}' ;;
+    https://api.github.com/repos/org/lib/commits/feature%2Ftest) echo '{{"sha":"{first}"}}' ;;
+    https://api.github.com/repos/org/lib/commits/{second}) echo '{{"sha":"{second}"}}' ;;
+    https://codeload.github.com/org/*/zip/*) cat "{tmp_path}/${{url##*/}}.zip" ;;
+    *) exit 1 ;;
+esac
+""")
+    curl.chmod(0o755)
+    command = [
+        "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+        f"--property=BindReadOnlyPaths={curl}:/usr/bin/curl", "/usr/local/bin/uma", "up", "gh:org/app", "--with",
+    ]
+
+    with serve_index(tmp_path, [installed]) as index:
+        REGISTRY.mkdir(parents=True)
+        local = REGISTRY / "local.yml"
+        local.write_text(f"sources:\n  pypi: {index}\n")
+        run(*command, "gh:org/lib@feature/test", answer="y\n")
+        pid = check_running("1.0")
+        diag = json.loads(run("uma", "diag", "reports"))
+        assert diag["distribution"] == "reports" and diag["source_url"] == index
+        assert diag["revisions"] == {"org/app": main, "org/lib": first}
+        old = (APP / "current").resolve()
+        assert run(old / "bin/python", "-c", "import libdemo; print(libdemo.value)") == "1\n"
+
+        local.unlink()
+        run(*command, "gh:org/lib@feature/test")
+        assert check_running("1.0") == pid
+        run(*command, f"gh:org/lib@{second}", answer="y\n")
+        assert check_running("1.0") != pid
+        assert not old.exists()
+        assert request_api("diag")["revisions"]["org/lib"] == second
+
+        run("uma", "up", "reports")
+        assert "revisions" not in request_api("diag")
+        assert (APP / "current").resolve() == APP / "releases/1.0"
+        check_running("1.0")
+
+    run("uma", "down", "reports", answer="y\n")
+
 def test_index(installed: Path, tmp_path: Path) -> None:
+    intermediate = create_wheel(tmp_path, "1.5")
     incoming = create_wheel(tmp_path, "2.0", hooks="sources: {pypi: https://unapproved.invalid/simple/}\n")
     local = REGISTRY / "local.yml"
 
-    with serve_index(tmp_path, [installed, incoming]) as index:
+    with serve_index(tmp_path, [installed, intermediate, incoming]) as index:
         assert not Path("/opt/uma/.netrc").exists()
         run("uma", "up", f"pypi:{index}reports==1.0", answer="y\n")
         pid = check_running("1.0")
@@ -749,6 +843,19 @@ def test_index(installed: Path, tmp_path: Path) -> None:
         assert request_api("update") == pending
 
         local.write_text(f"sources:\n  pypi: {index}\n")
+        check = wait_for_operation(request_api("update", check_only=True, version="1.5")["id"])
+        assert check["operations"][0]["result"]["version_new"] == "1.5"
+        assert check_running("1.0") == pid
+        missing = wait_for_operation(request_api("update", version="1.4")["id"])
+        assert missing["operations"][0]["result"]["error"] == "source_unavailable"
+        assert check_running("1.0") == pid
+        selected = wait_for_operation(request_api("update", version="1.5")["id"])
+        assert selected["version_installed"] == "1.5"
+        pid = check_running("1.5")
+        refused = wait_for_operation(request_api("update", version="1.0")["id"])
+        assert refused["operations"][0]["result"]["error"] == "update_downgrade_refused"
+        assert check_running("1.5") == pid
+
         accepted = request_api("update")
         assert accepted == {"id": accepted["id"], "error": None, "msg": None}
         diag = wait_for_operation(accepted["id"])

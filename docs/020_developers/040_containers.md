@@ -28,7 +28,8 @@ UBUNTU_VERSION=26.04 tests/containers/run.sh sources index
 | `recovery` | Fail before stopping services and after modifying shared data. |
 | `api` | Check rejection codes, disable updates and preserve a stopped service. |
 | `sources` | Override the manifest, preserve settings on cancellation and confirm a source change. |
-| `index` | Install from an HTTPS project URL and reject an unapproved source change over the API. |
+| `github` | Build as an unprivileged user, override a locked dependency and replace a same-version build. |
+| `index` | Select an exact version or the latest release over HTTPS and reject unapproved source changes and downgrades. |
 | `index_auth` | Distinguish a corrupted package, a missing download and an inaccessible private index. |
 
 Each scenario boots Ubuntu with systemd in a fresh Docker container using

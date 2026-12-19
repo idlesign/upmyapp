@@ -104,8 +104,8 @@ impl Deployment {
         format!("uma-{}.socket", self.name)
     }
 
-    fn release(&self, version: &pep440_rs::Version) -> PathBuf {
-        self.app.join("releases").join(version.to_string())
+    fn release(&self, id: &str) -> PathBuf {
+        self.app.join("releases").join(id)
     }
 
     fn finalize(&mut self, result: Result<()>) -> Result<()> {

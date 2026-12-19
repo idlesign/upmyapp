@@ -48,10 +48,17 @@ packages = ["src/myapp"]
 
 [tool.hatch.build.targets.wheel.extra-metadata]
 "uma" = "uma"
+# "uv.lock" = "uma/uv.lock"
 ```
 
-Include `uma/` in source distributions. Set `project.requires-python` and
-make sure all runtime dependencies are available as prebuilt packages.
+!!! tip "Pin runtime dependencies"
+    Uncomment the last line to copy the root `uv.lock` (revision 5 or later)
+    into the wheel’s `.dist-info/extra_metadata/uma/`. No build hook is needed.
+    For [GitHub builds](../010_users_and_administrators/010_applications.md#test-a-github-revision),
+    UMA reads the root file directly. If both copies exist, they must match.
+
+Include `uma/` and any mapped `uv.lock` in source distributions. Set
+`project.requires-python` and ensure runtime dependencies have prebuilt wheels.
 
 ## 3. Check the result
 

@@ -16,7 +16,16 @@ fn distinguishes_registered_names_from_explicit_sources() -> Result<()> {
     assert_eq!("pypi:SaneCMP_sanea==1.0rc1".parse::<Target>()?,
         Target::PyPi { package: "sanecmp-sanea".into(), version: Some("1.0rc1".parse()?), index: Index::default() });
     assert_eq!("./app.whl".parse::<Target>()?, Target::Local("./app.whl".into()));
-    for invalid in ["../sanea", "pypi:--index", "pypi:name==1/2", "https://example.org", "uma"] {
+    let Target::GitHub(mut github) = "gh:Org/App@feat/example".parse()? else {
+        anyhow::bail!("Expected a GitHub source");
+    };
+    github.add_dependency("gh:org/library")?;
+    assert!(github.add_dependency("gh:org/app").is_err());
+    assert!(github.add_dependency("gh:org/library@another").is_err());
+    assert!(github.add_dependency("pypi:library").is_err());
+    for invalid in ["gh:repo", "gh:/repo", "gh:org/repo@", "gh:org/repo@../test", "gh:org/repo@-option",
+        "gh:org/repo@a?b", "gh:org/repo@a#b", "gh:org/repo@ref with space", "gh:https://example.org/repo",
+        "../sanea", "pypi:--index", "pypi:name==1/2", "https://example.org", "uma"] {
         assert!(invalid.parse::<Target>().is_err(), "{invalid}");
     }
     Ok(())
@@ -165,8 +174,13 @@ fn does_not_expand_secrets_recursively() -> Result<()> {
 #[test]
 fn malformed_check_cannot_trigger_update() -> Result<()> {
     assert_eq!(Request::parse(br#"{"action":"diag"}"#)?, Request::Diag);
-    assert_eq!(Request::parse(br#"{"action":"update"}"#)?, Request::Update);
-    assert_eq!(Request::parse(br#"{"action":"update","params":{"check_only":true}}"#)?, Request::Check);
+    assert_eq!(Request::parse(br#"{"action":"update"}"#)?, Request::Update { check_only: false, version: None });
+    assert_eq!(Request::parse(br#"{"action":"update","params":{"check_only":true}}"#)?,
+        Request::Update { check_only: true, version: None });
+    assert_eq!(Request::parse(br#"{"action":"update","params":{"version":"1.0rc1"}}"#)?,
+        Request::Update { check_only: false, version: Some("1.0rc1".parse()?) });
+    assert_eq!(Request::parse(br#"{"action":"update","params":{"check_only":true,"version":"2"}}"#)?,
+        Request::Update { check_only: true, version: Some("2".parse()?) });
     for input in [
         r#"["update"]"#,
         r#"{"action":"update","params":[]}"#,
@@ -175,7 +189,14 @@ fn malformed_check_cannot_trigger_update() -> Result<()> {
         r#"{"action":"update","params":{"check_only":"true"}}"#,
         r#"{"action":"update","params":{"check":true}}"#,
         r#"{"action":"update","check_only":true}"#,
-        r#"{"action":"update","params":{"version":"1"}}"#,
+        r#"{"action":"update","params":{"version":null}}"#,
+        r#"{"action":"update","params":{"version":1}}"#,
+        r#"{"action":"update","params":{"version":">=1"}}"#,
+        r#"{"action":"update","params":{"version":"1","version":"2"}}"#,
+        r#"{"action":"update","params":{"version":"gh:org/repo"}}"#,
+        r#"{"action":"update","params":{"version":"../1"}}"#,
+        r#"{"action":"update","params":{"with":"gh:org/lib"}}"#,
+        r#"{"action":"diag","params":{"version":"1"}}"#,
         r#"{"action":"diag","app":"other"}"#,
     ] {
         assert!(Request::parse(input.as_bytes()).is_err(), "{input}");
@@ -274,9 +295,12 @@ fn shows_help_from_unrelated_directory_and_rejects_unknown_commands() -> Result<
 }
 
 #[test]
-fn rejects_invalid_restore_arguments_before_requesting_privileges() -> Result<()> {
+fn rejects_invalid_installation_arguments_before_requesting_privileges() -> Result<()> {
     let directory = tempfile::tempdir()?;
     for (arguments, message) in [
+        (vec!["pypi:reports", "--with", "gh:org/lib"], "--with requires a gh: installation"),
+        (vec!["gh:org/app", "--with", "other.whl"], "Expected gh:"),
+        (vec!["gh:org/app", "--with", "gh:org/app"], "Duplicate GitHub repository"),
         (vec!["reports", "--restore-state", "/backup"], "new installation"),
         (vec!["pypi:reports", "--restore-env"], "Missing path"),
         (vec!["reports.whl", "--restore-state", "relative"], "absolute path"),

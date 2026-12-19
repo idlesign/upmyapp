@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::manifest::{Local, Manifest};
 use crate::reason::{Reason, WithReason};
 use crate::source::Source;
+use crate::system::files::digest;
 
 pub use crate::system::files::write_atomic;
 
@@ -69,6 +70,10 @@ pub struct State {
     pub network: Option<crate::network::Network>,
     pub distribution: String,
     pub version: Option<Version>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub revisions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_release: Option<String>,
     pub updated_at: Option<String>,
     #[serde(flatten)]
     pub source: Source,
@@ -80,7 +85,23 @@ pub struct State {
     pub checkpoint: Option<Checkpoint>,
 }
 
+/// Keep test builds separate even when their Python distribution versions are equal.
+pub(crate) fn release_id(version: &Version, revisions: &BTreeMap<String, String>) -> String {
+    if revisions.is_empty() {
+        return version.to_string();
+    }
+    let mut identity = String::new();
+    for (repository, sha) in revisions {
+        identity.push_str(&format!("{repository}@{sha}\n"));
+    }
+    format!("gh-{}", digest(identity.as_bytes()))
+}
+
 impl State {
+    pub(crate) fn installed_release(&self) -> Option<String> {
+        self.version.as_ref().map(|version| release_id(version, &self.revisions))
+    }
+
     /// Record the active release after startup. The first install is not an update.
     pub(crate) fn record_release(&mut self, version: Version) {
         if self.version.replace(version).is_some() {

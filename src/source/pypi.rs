@@ -203,11 +203,11 @@ impl Release {
     }
 }
 
-pub(crate) fn latest(index: &Index, package: &str) -> Result<Version> {
+pub(crate) fn resolve_version(index: &Index, package: &str, requested: Option<&Version>) -> Result<Version> {
     if index.is_public() {
-        Ok(Release::fetch(package, None).with_reason(Reason::SourceUnavailable)?.info.version)
+        Ok(Release::fetch(package, requested).with_reason(Reason::SourceUnavailable)?.info.version)
     } else {
-        Ok(index.resolve(package, None)?.version)
+        Ok(index.resolve(package, requested)?.version)
     }
 }
 

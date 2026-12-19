@@ -5,6 +5,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use pep440_rs::Version;
 use uuid::Uuid;
 
 use super::{Approval, Deployment, Restore};
@@ -14,7 +15,7 @@ use crate::manifest::{Local, Manifest};
 use crate::network::{Overrides, mdns, tls};
 use crate::reason::{Reason, WithReason};
 use crate::source::{Source, Target, Wheel, install_uv, pypi};
-use crate::state::{Origin, Stage};
+use crate::state::{Origin, Stage, release_id};
 use crate::system::Layout;
 use crate::system::accounts::{account, create_account, is_account_available};
 use crate::system::files::{APPS, create_directory, is_config_only, remove_file, switch_release, write_atomic};
@@ -35,10 +36,10 @@ impl Deployment {
     }
 
     /// Only query the approved source. A check must never prepare or switch releases.
-    pub(crate) fn check_update(&mut self) -> Result<()> {
+    pub(crate) fn check_update(&mut self, requested: Option<&Version>) -> Result<()> {
         let index = self.state.source.index().context("Missing update source")?;
         let installed = self.state.version.as_ref().context("Incomplete installation")?;
-        match pypi::latest(index, &self.state.distribution) {
+        match pypi::resolve_version(index, &self.state.distribution, requested) {
             Ok(version) => {
                 if version > *installed {
                     self.state.operation()?.result.version_new = Some(version);
@@ -54,7 +55,7 @@ impl Deployment {
     }
 
     /// The caller can acknowledge a durable request before downloading or stopping anything.
-    pub(crate) fn update(&mut self, overrides: Overrides, approval: &mut dyn Approval) -> Result<()> {
+    pub(crate) fn update(&mut self, version: Option<Version>, overrides: Overrides, approval: &mut dyn Approval) -> Result<()> {
         let result = (|| {
             let local = Local::load(&self.directory)?;
             let proposed = self.state.proposed_source(&self.directory, &local)?;
@@ -65,7 +66,7 @@ impl Deployment {
                     self.name, self.state.source.label(), proposed.label()))?;
             }
             let target = Target::PyPi {
-                package: self.state.distribution.clone(), version: None, index: index.clone(),
+                package: self.state.distribution.clone(), version, index: index.clone(),
             };
             self.apply(Wheel::load(&target)?, &proposed, Backup::default(), overrides, approval)
         })();
@@ -119,8 +120,12 @@ impl Deployment {
             operation.result.version_new = Some(wheel.version.clone());
         }
         let local = Local::load(&self.directory)?;
-        let source = wheel.origin.resolve(local.sources.as_ref(), wheel.manifest.sources.as_ref());
-        if !self.state.needs_installation(&wheel.distribution, &source, &wheel.version)? {
+        let github = !wheel.revisions.is_empty();
+        let fallback = if github { approved } else { &wheel.origin };
+        let source = fallback.resolve(local.sources.as_ref(), wheel.manifest.sources.as_ref());
+        let newer = self.state.needs_installation(&wheel.distribution, &source, &wheel.version)?;
+        let changed_build = wheel.revisions != self.state.revisions && (github || wheel.origin.index().is_some());
+        if !newer && !changed_build {
             if !overrides.is_empty() || (self.directory.join("env.template").try_exists()? && self.state.network.is_some()) {
                 return self.configure_installed(Some((overrides, approval)));
             }
@@ -137,10 +142,15 @@ impl Deployment {
         } else {
             "installation"
         };
+        let origin = if github {
+            wheel.revisions.iter().map(|(repo, sha)| format!("gh:{repo}@{sha}")).collect::<Vec<_>>().join(", ")
+        } else {
+            wheel.origin.label().to_owned()
+        };
         let summary = format!(include_str!("templates/install.txt"),
             distribution = wheel.distribution, version = wheel.version, app = self.name,
-            origin = wheel.origin.label(), source = source.label(), selected_by = selected_by);
-        if previous.is_some() && (approved != &source || approved != &wheel.origin
+            origin = origin, source = source.label(), selected_by = selected_by);
+        if previous.is_some() && (approved != &source || github || approved != &wheel.origin
             || self.state.distribution != wheel.distribution) {
             approval.confirm(&format!("{summary}Previously approved: {} ({}). Approve source change?",
                 approved.label(), self.state.distribution))?;
@@ -163,9 +173,12 @@ impl Deployment {
         self.state.enter(&self.directory, Stage::EnvPrepare)?;
         let index = source.index().cloned().unwrap_or_default();
         install_uv(&index).with_reason(Reason::PackageInstallFailed)?;
-        let release = self.release(&wheel.version);
+        let old_release = self.state.installed_release();
+        let id = release_id(&wheel.version, &wheel.revisions);
+        let release = self.release(&id);
         create_directory(&self.app.join("releases"), 0o755)?;
         ensure!(!release.try_exists()?, "Release directory is already occupied");
+        self.state.pending_release = Some(id.clone());
         self.state.enter(&self.directory, Stage::PkgInstall)?;
         wheel.prepare(Path::new("/opt/uma/bin/uv"), Path::new("/opt/uma/python"), &release, &index)
             .with_reason(Reason::PackageInstallFailed)?;
@@ -217,7 +230,7 @@ impl Deployment {
         fs::rename(&env, self.app.join("generated/.env"))?;
         write_atomic(&self.directory.join("env.template"), template, 0o600)?;
         mdns::set_mdns(&self.name, network)?;
-        switch_release(&self.app, &wheel.version.to_string())?;
+        switch_release(&self.app, &id)?;
         write_atomic(&self.directory.join("uma.yml"),
             wheel.resources.get("uma.yml").context("Missing uma.yml")?, 0o600)?;
         if previous.is_some() {
@@ -240,6 +253,8 @@ impl Deployment {
         committed.units = layout.units.clone();
         committed.resources = layout.hashes();
         committed.record_release(wheel.version);
+        committed.revisions = wheel.revisions;
+        committed.pending_release = None;
         committed.distribution = wheel.distribution;
         committed.source = source;
         committed.checkpoint = None;
@@ -248,8 +263,8 @@ impl Deployment {
         committed.save(&self.directory)?;
         self.state = committed;
         self.clean_backup()?;
-        if let Some(version) = previous {
-            fs::remove_dir_all(self.release(&version))?;
+        if let Some(old) = old_release {
+            fs::remove_dir_all(self.release(&old))?;
         }
         Ok(())
     }
@@ -262,9 +277,9 @@ pub fn up(target: Target, restore: Restore<'_>, overrides: Overrides, approval: 
             ensure!(!restore.requested(), "Restore options require a new installation");
             let mut deployment = Deployment::open(name)?;
             deployment.begin_update(Origin::Cli)?;
-            return deployment.update(overrides, approval);
+            return deployment.update(None, overrides, approval);
         }
-        Target::PyPi { .. } | Target::Local(_) => Wheel::load(&target)?,
+        Target::PyPi { .. } | Target::Local(_) | Target::GitHub(_) => Wheel::load(&target)?,
     };
     let mut deployment = if restore.requested() {
         let deployment = Deployment::lock_application(&wheel.manifest.name, true)?;

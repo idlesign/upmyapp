@@ -8,10 +8,11 @@ use anyhow::{Context, Result, bail, ensure};
 use pep440_rs::{Version, VersionSpecifiers};
 use zip::ZipArchive;
 
-use super::{Index, Source, Target, local, normalize_distribution, pypi};
+use super::{Index, Source, Target, local, lockfile, normalize_distribution, pypi};
 use crate::manifest::Manifest;
 use crate::reason::{Reason, WithReason};
 use crate::system::command;
+use crate::system::files::digest;
 use crate::system::platform::{ARCH, supports_wheel};
 
 pub struct Wheel {
@@ -22,7 +23,10 @@ pub struct Wheel {
     pub manifest: Manifest,
     pub resources: BTreeMap<String, Vec<u8>>,
     pub origin: Source,
+    pub(crate) revisions: BTreeMap<String, String>,
     bytes: Vec<u8>,
+    lock: Option<Vec<u8>>,
+    overrides: BTreeMap<String, (String, Vec<u8>)>,
 }
 
 impl Wheel {
@@ -30,17 +34,92 @@ impl Wheel {
     pub fn load(target: &Target) -> Result<Self> {
         match target {
             Target::Registered(_) => bail!("Expected a resolved source"),
+            Target::GitHub(github) => github.load(),
             Target::Local(path) => local::load(path),
             Target::PyPi { package, version, index } => pypi::load(package, version.as_ref(), index),
         }
     }
 
     pub(super) fn parse(filename: &str, bytes: Vec<u8>, origin: Source) -> Result<Self> {
+        let Contents { distribution, version, python, mut resources } = Contents::read(filename, &bytes)?;
+        let data = resources.get("uma.yml").ok_or_else(|| Reason::PackageInvalidManifest.error("Missing uma.yml"))?;
+        let manifest = Manifest::parse(data).with_reason(Reason::PackageInvalidManifest)?;
+        let lock = resources.remove("uv.lock");
+        Ok(Self { distribution, version, python, filename: filename.to_owned(), manifest,
+            resources, origin, bytes, lock, overrides: BTreeMap::new(), revisions: BTreeMap::new() })
+    }
+
+    pub(super) fn set_lock(&mut self, lock: Option<Vec<u8>>) -> Result<()> {
+        if let Some(data) = lock {
+            ensure!(self.lock.as_ref().is_none_or(|embedded| *embedded == data), "Conflicting uv.lock files");
+            self.lock = Some(data);
+        }
+        Ok(())
+    }
+
+    pub(super) fn add_dependency(&mut self, filename: String, bytes: Vec<u8>) -> Result<()> {
+        let package = Contents::read(&filename, &bytes)?;
+        ensure!(package.distribution != self.distribution && !self.overrides.contains_key(&package.distribution),
+            "Duplicate wheel distribution");
+        self.overrides.insert(package.distribution, (filename, bytes));
+        Ok(())
+    }
+
+    /// Build at the final location so generated script paths remain valid.
+    pub fn prepare(&self, uv: &Path, python_dir: &Path, destination: &Path, index: &Index) -> Result<()> {
+        ensure!(!destination.try_exists()?, "Release already exists");
+        let staging = tempfile::tempdir_in(destination.parent().context("Missing release directory")?)?;
+        let directory = staging.path();
+        let mut requirements = self.lock.as_ref().map(|data|
+            lockfile::export(uv, directory, data, &self.distribution, self.overrides.keys())).transpose()?;
+        let mut files = Vec::new();
+        for (filename, bytes) in std::iter::once((&self.filename, &self.bytes))
+            .chain(self.overrides.values().map(|(name, data)| (name, data))) {
+            fs::write(directory.join(filename), bytes)?;
+            if let Some(pins) = &mut requirements {
+                pins.push_str(&format!("./{filename} --hash=sha256:{}\n", digest(bytes)));
+            }
+            files.push(filename.as_str());
+        }
+        let run = |arguments: &[&str]| -> Result<()> {
+            let mut process = command(uv.to_str().context("Invalid uv path")?);
+            index.configure_uv(&mut process)?;
+            let result = process.current_dir(directory)
+                .env("UV_PYTHON_INSTALL_DIR", python_dir).env("HOME", directory)
+                .args(["--no-config", "--no-cache"]).args(arguments).output()?;
+            ensure!(result.status.success(), "uv {} failed ({})", arguments[0], result.status);
+            Ok(())
+        };
+        run(&["venv", "--no-project", "--python", &self.python,
+            destination.to_str().context("Invalid release path")?])?;
+        let python = destination.join("bin/python");
+        let mut arguments = vec!["pip", "install", "--no-sources", "--only-binary", ":all:",
+            "--default-index", index.url(), "--link-mode", "copy", "--python",
+            python.to_str().context("Invalid interpreter path")?];
+        if let Some(pins) = requirements {
+            fs::write(directory.join("requirements.txt"), pins)?;
+            arguments.extend(["--require-hashes", "-r", "requirements.txt"]);
+        } else {
+            arguments.extend(files);
+        }
+        run(&arguments)
+    }
+}
+
+struct Contents {
+    distribution: String,
+    version: Version,
+    python: String,
+    resources: BTreeMap<String, Vec<u8>>,
+}
+
+impl Contents {
+    fn read(filename: &str, bytes: &[u8]) -> Result<Self> {
         ensure!(bytes.len() <= 256 << 20 && filename.ends_with(".whl")
             && filename.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.!+".contains(&byte)),
             "Invalid or oversized wheel");
         ensure!(supports_wheel(filename), "Expected a universal or Linux {ARCH} wheel");
-        let mut archive = ZipArchive::new(Cursor::new(&bytes)).context("Invalid wheel archive")?;
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).context("Invalid wheel archive")?;
         let mut parts = filename.split('-');
         let distribution = normalize_distribution(parts.next().context("Missing distribution")?)?;
         let version: Version = parts.next().context("Missing wheel version")?.parse()?;
@@ -85,33 +164,6 @@ impl Wheel {
             remaining = remaining.checked_sub(content.len()).context("Oversized UMA resources")?;
             ensure!(resources.insert(name, content).is_none(), "Duplicate UMA resource");
         }
-        let data = resources.get("uma.yml").ok_or_else(|| Reason::PackageInvalidManifest.error("Missing uma.yml"))?;
-        let manifest = Manifest::parse(data).with_reason(Reason::PackageInvalidManifest)?;
-        drop(archive);
-        Ok(Self { distribution, version, python, filename: filename.to_owned(), manifest,
-            resources, origin, bytes })
-    }
-
-    /// Build at the final location so generated script paths remain valid.
-    pub fn prepare(&self, uv: &Path, python_dir: &Path, destination: &Path, index: &Index) -> Result<()> {
-        ensure!(!destination.try_exists()?, "Release already exists");
-        let staging = tempfile::tempdir_in(destination.parent().context("Missing release directory")?)?;
-        let wheel = staging.path().join(&self.filename);
-        fs::write(&wheel, &self.bytes)?;
-        let run = |arguments: &[&str]| -> Result<()> {
-            let mut process = command(uv.to_str().context("Invalid uv path")?);
-            index.configure_uv(&mut process)?;
-            let result = process
-                .env("UV_PYTHON_INSTALL_DIR", python_dir).env("HOME", staging.path())
-                .args(["--no-config", "--no-cache"]).args(arguments).output()?;
-            ensure!(result.status.success(), "uv {} failed ({})", arguments[0], result.status);
-            Ok(())
-        };
-        run(&["venv", "--no-project", "--python", &self.python,
-            destination.to_str().context("Invalid release path")?])?;
-        run(&["pip", "install", "--no-sources", "--only-binary", ":all:",
-            "--default-index", index.url(), "--link-mode", "copy", "--python",
-            destination.join("bin/python").to_str().context("Invalid interpreter path")?,
-            wheel.to_str().context("Invalid wheel path")?])
+        Ok(Self { distribution, version, python, resources })
     }
 }
