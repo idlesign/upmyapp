@@ -1,6 +1,7 @@
 //! Explicit installation targets and the single approved source for future updates.
 mod local;
 pub mod pypi;
+mod uv;
 mod wheel;
 
 use std::path::PathBuf;
@@ -15,6 +16,7 @@ use crate::system::command;
 
 pub use local::validate;
 pub use pypi::Index;
+pub(crate) use uv::install_uv;
 pub use wheel::Wheel;
 
 #[derive(Debug, PartialEq)]

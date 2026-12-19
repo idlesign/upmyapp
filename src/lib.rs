@@ -3,21 +3,16 @@
 /// UMA version with the UTC build time as SemVer metadata.
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("UMA_BUILD_TIME"));
 
+pub mod api;
+pub mod deploy;
+pub mod maintenance;
 pub mod manifest;
 pub mod network;
+mod reason;
 pub mod source;
 pub mod state;
-mod reason;
-pub use reason::Reason;
-mod files;
-mod platform;
-mod resources;
-mod tls;
-mod restore;
-mod uv;
 pub mod system;
-pub mod services;
-pub mod deploy;
-pub mod configure;
-pub mod api;
-pub mod maintenance;
+
+pub use deploy::configure;
+pub use reason::Reason;
+pub use system::services;

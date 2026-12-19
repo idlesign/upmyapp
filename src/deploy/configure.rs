@@ -4,24 +4,24 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 
-use crate::deploy::{Approval, Deployment, account, check_file};
-use crate::files::{APPS, is_config_only, remove_file};
+use super::{Approval, Deployment};
+use super::resources::{check_file, prepare_env, write_env};
+use super::restore::Backup;
 use crate::manifest::{Local, Manifest};
-use crate::network::{Network, Overrides};
-use crate::resources::{prepare_env, write_env};
-use crate::restore::Backup;
-use crate::services;
-use crate::state::{Origin, Stage, write_atomic};
-use crate::system::{start_units, stop_units};
-use crate::tls::Certificates;
+use crate::network::{Network, Overrides, mdns};
+use crate::network::tls::Certificates;
+use crate::state::{Origin, Stage};
+use crate::system::accounts::account;
+use crate::system::files::{APPS, is_config_only, remove_file, write_atomic};
+use crate::system::systemd::{start_units, stop_units};
 
-pub(crate) struct Configuration {
+pub(super) struct Configuration {
     pub network: Option<Network>,
     local: Option<String>,
 }
 
 impl Configuration {
-    pub(crate) fn persist(&self, directory: &Path) -> Result<()> {
+    pub(super) fn persist(&self, directory: &Path) -> Result<()> {
         if let Some(contents) = &self.local {
             let path = directory.join("local.yml");
             if !path.try_exists()? || fs::read(&path)? != contents.as_bytes() {
@@ -33,7 +33,7 @@ impl Configuration {
 }
 
 impl Deployment {
-    pub(crate) fn plan_configuration(
+    pub(super) fn plan_configuration(
         &self, manifest: &Manifest, units: &[String], mut local: Local, overrides: Overrides, approval: &mut dyn Approval,
     ) -> Result<Configuration> {
         let persist = !overrides.is_empty();
@@ -41,7 +41,7 @@ impl Deployment {
         overrides.apply(&mut local);
         let network = Network::resolve(manifest, &local)?;
         if network.as_ref().is_some_and(|settings| settings.mdns) {
-            services::check_mdns(&self.name, units)?;
+            mdns::check_mdns(&self.name, units)?;
         }
         let mut changes = String::new();
         if let Some(settings) = &network && self.state.network != network {
@@ -80,7 +80,7 @@ impl Deployment {
         self.clean_backup()
     }
 
-    pub(crate) fn configure_installed(&mut self, request: Option<(Overrides, &mut dyn Approval)>) -> Result<()> {
+    pub(super) fn configure_installed(&mut self, request: Option<(Overrides, &mut dyn Approval)>) -> Result<()> {
         ensure!(self.state.version.is_some(), "Incomplete installation");
         let (uid, gid) = account(&self.name)?;
         ensure!(self.state.account_uid == Some(uid.as_raw()), "Service account changed");
@@ -122,12 +122,12 @@ impl Deployment {
         stop_units(&active)?;
         certs.install(&self.app)?;
         write_env(&env, &rendered, gid)?;
-        services::set_mdns(&self.name, network)?;
+        mdns::set_mdns(&self.name, network)?;
         self.state.operation()?.stage = Stage::SvcStart;
         self.state.save(&self.directory)?;
         remove_file(&self.app.join(".blocked"))?;
         start_units(&active, &previous)?;
-        services::check_publication(&self.name, network)?;
+        mdns::check_publication(&self.name, network)?;
         self.save_configuration(config)
     }
 }

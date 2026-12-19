@@ -7,10 +7,10 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Value;
 
-use crate::files::protected_file;
 use crate::network::{Defaults, Settings, allowed_host};
 use crate::reason::{Reason, WithReason};
 use crate::source::Sources;
+use crate::system::files::protected_file;
 
 pub(crate) const SECRET_LENGTH: std::ops::RangeInclusive<usize> = 32..=4096;
 

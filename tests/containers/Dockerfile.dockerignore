@@ -3,9 +3,7 @@
 !Cargo.lock
 !build.rs
 !src/
-!src/*.rs
-!src/source/
-!src/source/*.rs
+!src/**/*.rs
 !tests/*.rs
 !install.sh
 !tests/containers/*.py

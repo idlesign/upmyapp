@@ -1,19 +1,18 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File, Permissions};
-use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use chrono::{SecondsFormat, Utc};
 use pep440_rs::Version;
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 use crate::manifest::{Local, Manifest};
 use crate::reason::{Reason, WithReason};
 use crate::source::Source;
+
+pub use crate::system::files::write_atomic;
 
 const HISTORY_PER_ACTION: usize = 10;
 
@@ -180,18 +179,6 @@ impl State {
         }.into();
         Ok(())
     }
-}
-
-/// Persist the file before publishing its name and then persist the directory.
-pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
-    let directory = path.parent().context("Invalid file path")?;
-    let mut temporary = NamedTempFile::new_in(directory)?;
-    temporary.write_all(data)?;
-    temporary.as_file().set_permissions(Permissions::from_mode(mode))?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(path)?;
-    File::open(directory)?.sync_all()?;
-    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

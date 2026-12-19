@@ -10,9 +10,9 @@ use zip::ZipArchive;
 
 use super::{Index, Source, Target, local, normalize_distribution, pypi};
 use crate::manifest::Manifest;
-use crate::platform::{ARCH, supports_wheel};
 use crate::reason::{Reason, WithReason};
 use crate::system::command;
+use crate::system::platform::{ARCH, supports_wheel};
 
 pub struct Wheel {
     pub distribution: String,

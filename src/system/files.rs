@@ -1,10 +1,12 @@
 use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Component, Path};
 
 use anyhow::{Context, Result, ensure};
-use nix::unistd::Uid;
+use nix::unistd::{Gid, Uid, chown};
 use sha2::{Digest, Sha256};
+use tempfile::NamedTempFile;
 
 pub(crate) fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -92,5 +94,23 @@ pub fn switch_release(app: &Path, release: &str) -> Result<()> {
     symlink(format!("releases/{release}"), &temporary)?;
     fs::rename(temporary, app.join("current"))?;
     File::open(app)?.sync_all()?;
+    Ok(())
+}
+
+pub(crate) fn grant_read(path: &Path, group: Gid, mode: u32) -> Result<()> {
+    chown(path, None, Some(group))?;
+    fs::set_permissions(path, Permissions::from_mode(mode))?;
+    Ok(())
+}
+
+/// Persist the file before publishing its name and then persist the directory.
+pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
+    let directory = path.parent().context("Invalid file path")?;
+    let mut temporary = NamedTempFile::new_in(directory)?;
+    temporary.write_all(data)?;
+    temporary.as_file().set_permissions(Permissions::from_mode(mode))?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path)?;
+    File::open(directory)?.sync_all()?;
     Ok(())
 }

@@ -8,11 +8,11 @@ use anyhow::{Result, ensure};
 use nix::unistd::Gid;
 use tempfile::{TempDir, tempdir_in};
 
-use crate::files::{ROOT, create_directory, lock, secure_directory};
+use super::{Network, allowed_host, local_addresses};
 use crate::manifest::{Generator, Hosts, Manifest};
-use crate::network::{Network, allowed_host, local_addresses};
-use crate::resources::grant_read;
 use crate::system::command;
+use crate::system::files::{ROOT, create_directory, grant_read, lock, secure_directory};
+use crate::system::services::enable_renewal;
 
 pub(crate) const NETWORK_TLS: &str = ".network";
 
@@ -85,7 +85,7 @@ impl Certificates {
         }
         let mut plan = Self::default();
         if !requested.is_empty() || network.is_some_and(|settings| settings.https) {
-            crate::services::enable_renewal()?;
+            enable_renewal()?;
         }
         if let Some(network) = network.filter(|settings| settings.https) {
             requested.insert(NETWORK_TLS.to_owned(), network.hosts.clone());

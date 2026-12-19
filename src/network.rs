@@ -1,4 +1,7 @@
 //! Network policy shared by installation and offline configuration.
+pub(crate) mod mdns;
+pub(crate) mod tls;
+
 use std::net::{IpAddr, Ipv4Addr};
 
 use anyhow::{Context, Result, bail, ensure};

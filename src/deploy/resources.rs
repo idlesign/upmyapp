@@ -1,36 +1,33 @@
-use std::collections::BTreeMap;
-use std::fs::{self, File, Permissions};
+//! Prepare the application environment and install managed system files.
+use std::fs::{self, File};
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use anyhow::{Result, ensure};
-use nix::unistd::{Gid, chown};
+use anyhow::{Context, Result, ensure};
+use nix::unistd::Gid;
 
-use crate::files::create_directory;
+use super::Deployment;
+use super::restore::Backup;
 use crate::manifest::{Generator, Manifest, render};
 use crate::network::Network;
-use crate::restore::Backup;
-use crate::tls::NETWORK_TLS;
-use crate::state::write_atomic;
+use crate::network::tls::NETWORK_TLS;
+use crate::system::{Layout, variables};
+use crate::system::files::{create_directory, digest, grant_read, lock, secure_directory, write_atomic};
+use crate::system::systemd::control;
 
-pub fn variables(app: &str) -> BTreeMap<String, String> {
-    let base = format!("/opt/{app}");
-    BTreeMap::from([
-        ("app".into(), app.into()),
-        ("user".into(), app.into()),
-        ("group".into(), app.into()),
-        ("bin_dir".into(), format!("{base}/bin")),
-        ("generated_dir".into(), format!("{base}/generated")),
-        ("state_dir".into(), format!("{base}/state")),
-        ("run_dir".into(), format!("/run/{app}")),
-        ("app_dir".into(), base),
-    ])
-}
-
-pub(crate) fn grant_read(path: &Path, group: Gid, mode: u32) -> Result<()> {
-    chown(path, None, Some(group))?;
-    fs::set_permissions(path, Permissions::from_mode(mode))?;
+pub(super) fn check_file(path: &Path, expected: Option<&String>) -> Result<()> {
+    let parent = path.parent().context("Missing parent")?;
+    if parent.try_exists()? {
+        secure_directory(parent)?;
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            ensure!(metadata.is_file() && expected.is_some(), "Refusing to overwrite {}", path.display());
+            ensure!(Some(&digest(&fs::read(path)?)) == expected, "Modified file: {}", path.display());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && expected.is_none() => (),
+        Err(error) => return Err(error.into()),
+    }
     Ok(())
 }
 
@@ -45,7 +42,7 @@ fn create_secret(length: usize) -> Result<Vec<u8>> {
 }
 
 /// Prepare protected resources once. Never expose secret values to unit templates.
-pub(crate) fn prepare_env(
+pub(super) fn prepare_env(
     manifest: &Manifest, template: &[u8], app: &Path, group: Gid, backup: &Backup, network: Option<&Network>,
 ) -> Result<String> {
     let directory = app.join("generated");
@@ -90,7 +87,33 @@ pub(crate) fn prepare_env(
     render(template, &values)
 }
 
-pub(crate) fn write_env(path: &Path, template: &str, group: Gid) -> Result<()> {
+pub(super) fn write_env(path: &Path, template: &str, group: Gid) -> Result<()> {
     write_atomic(path, template.as_bytes(), 0o600)?;
     grant_read(path, group, 0o640)
+}
+
+impl Deployment {
+    pub(super) fn install_files(&self, layout: &Layout) -> Result<()> {
+        let _guard = lock(".resources", false)?;
+        for unit in &self.state.units {
+            if !layout.units.contains(unit) {
+                control(&["disable", unit])?;
+            }
+        }
+        for (path, hash) in &self.state.resources {
+            if !layout.files.contains_key(path) {
+                check_file(Path::new(path), Some(hash))?;
+                fs::remove_file(path)?;
+            }
+        }
+        for (path, content) in &layout.files {
+            let destination = Path::new(path);
+            create_directory(destination.parent().context("Missing parent")?, 0o755)?;
+            check_file(destination, self.state.resources.get(path))?;
+            if self.state.resources.get(path) != Some(&digest(content)) {
+                write_atomic(destination, content, 0o644)?;
+            }
+        }
+        control(&["daemon-reload"])
+    }
 }

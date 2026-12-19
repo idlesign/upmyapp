@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::{Source, Target, Wheel, download, normalize_distribution};
-use crate::files::{digest, protected_file};
-use crate::platform::{ARCH, supports_wheel};
 use crate::reason::{Reason, WithReason};
 use crate::system::command;
+use crate::system::files::{digest, protected_file};
+use crate::system::platform::{ARCH, supports_wheel};
 
 const PUBLIC: &str = "https://pypi.org/simple/";
 const NETRC: &str = "/opt/uma/.netrc";

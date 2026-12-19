@@ -10,12 +10,13 @@ use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 use serde::{Deserialize, Deserializer, de::MapAccess, de::Visitor};
 use serde_json::{Value, json};
 
-use crate::deploy::{Approval, Deployment, account};
-use crate::files::{APPS, secure_directory};
+use crate::deploy::{Approval, Deployment};
 use crate::manifest::{Local, validate_name};
 use crate::reason::{Reason, WithReason};
 use crate::state::{Origin, State};
-use crate::system::unit_status;
+use crate::system::accounts::account;
+use crate::system::files::{APPS, is_config_only, lock, secure_directory};
+use crate::system::systemd::unit_status;
 
 #[derive(Debug, PartialEq)]
 pub enum Request {
@@ -87,7 +88,7 @@ fn describe(name: &str) -> Result<Value> {
     // A power loss leaves a running record but releases the kernel lock. Diagnostics
     // should expose the interruption without starting or stopping anything.
     if state.operations.first().is_some_and(|item| item.status == "running")
-        && let Ok(_guard) = crate::files::lock(name, false) {
+        && let Ok(_guard) = lock(name, false) {
         state = State::load(&directory)?;
         if state.operations.first().is_some_and(|item| item.status == "running") {
             state.finish(Some((Reason::OperationInterrupted, "Interrupted operation; run uma up to reconcile")))?;
@@ -146,7 +147,7 @@ pub fn diagnose(name: Option<&str>) -> Result<Value> {
         secure_directory(Path::new(APPS))?;
         for entry in fs::read_dir(APPS)? {
             let item = entry?;
-            if crate::files::is_config_only(&item.path()).unwrap_or(false) {
+            if is_config_only(&item.path()).unwrap_or(false) {
                 continue;
             }
             let name = item.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid registry entry"))?;

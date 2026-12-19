@@ -9,9 +9,8 @@ use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, OFlag, OpenHow, ResolveFlag, openat2};
 use nix::unistd::{Gid, Uid, chown};
 
-use crate::files::{ROOT, secure_directory};
 use crate::manifest::SECRET_LENGTH;
-use crate::state::write_atomic;
+use crate::system::files::{ROOT, secure_directory, write_atomic};
 
 /// Optional inputs for a new installation, never for a running deployment.
 #[derive(Default)]
@@ -23,7 +22,7 @@ pub struct Restore<'a> {
 }
 
 #[derive(Default)]
-pub(crate) struct Backup {
+pub(super) struct Backup {
     state: Option<File>,
     env: Option<String>,
     generated: Option<File>,
@@ -99,11 +98,11 @@ fn copy_directory(source: &File, destination: &Path, source_uid: u32, uid: Uid, 
 }
 
 impl Restore<'_> {
-    pub(crate) fn requested(&self) -> bool {
+    pub(super) fn requested(&self) -> bool {
         self.directory.is_some() || self.state.is_some() || self.env.is_some() || self.generated.is_some()
     }
 
-    pub(crate) fn open(&self, app: &Path) -> Result<Backup> {
+    pub(super) fn open(&self, app: &Path) -> Result<Backup> {
         let (state, generated, env) = if let Some(root) = self.directory {
             ensure!(self.state.is_none() && self.generated.is_none() && self.env.is_none(),
                 "--restore cannot be combined with other restore options");
@@ -138,7 +137,7 @@ impl Restore<'_> {
 }
 
 impl Backup {
-    pub(crate) fn read_secret(&self, name: &str) -> Result<Option<Vec<u8>>> {
+    pub(super) fn read_secret(&self, name: &str) -> Result<Option<Vec<u8>>> {
         let Some(directory) = &self.generated else { return Ok(None) };
         let Some(source) = open_optional(Some(directory), Path::new(name))? else { return Ok(None) };
         let metadata = source.metadata()?;
@@ -151,7 +150,7 @@ impl Backup {
         Ok(Some(secret))
     }
 
-    pub(crate) fn initialize(&self, app: &Path, uid: Uid, gid: Gid) -> Result<()> {
+    pub(super) fn initialize(&self, app: &Path, uid: Uid, gid: Gid) -> Result<()> {
         let state = app.join("state");
         // Keep the entire tree inaccessible to the service account until copying finishes.
         DirBuilder::new().mode(0o700).create(&state)?;

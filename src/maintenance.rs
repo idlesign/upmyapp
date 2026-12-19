@@ -4,10 +4,10 @@ use std::path::Path;
 use anyhow::{Result, ensure};
 
 use crate::deploy::Approval;
-use crate::files::{APPS, BINARY, ROOT, digest, lock, secure_directory};
-use crate::platform::{ARCH, is_native_executable};
 use crate::source::download;
-use crate::state::write_atomic;
+use crate::system::files::{APPS, BINARY, ROOT, digest, lock, secure_directory, write_atomic};
+use crate::system::platform::{ARCH, is_native_executable};
+use crate::system::services::remove_shared_units;
 
 /// Refuse system changes when launched from a development build or a replaced path.
 pub fn verify_installation() -> Result<()> {
@@ -39,7 +39,7 @@ pub fn remove(approval: &mut dyn Approval) -> Result<()> {
     ensure!(!Path::new(APPS).try_exists()? || fs::read_dir(APPS)?.next().is_none(),
         "Remove all registered applications first");
     approval.confirm("Delete UMA, its Python interpreters, uv and the local certificate authority?")?;
-    crate::services::remove_shared_units()?;
+    remove_shared_units()?;
     fs::remove_dir_all(ROOT)?;
     fs::remove_file(BINARY)?;
     Ok(())

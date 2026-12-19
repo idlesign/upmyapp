@@ -8,12 +8,11 @@ use anyhow::{Context, Result, ensure};
 use tempfile::tempfile;
 use uuid::Uuid;
 
-use crate::files::{create_directory, digest};
-use crate::platform::{ARCH, is_native_executable};
+use super::{Index, download};
 use crate::reason::{Reason, WithReason};
-use crate::source::{Index, download};
-use crate::state::write_atomic;
 use crate::system::command;
+use crate::system::files::{create_directory, digest, write_atomic};
+use crate::system::platform::{ARCH, is_native_executable};
 
 const VERSION: &str = "0.13.16";
 const MAX_DOWNLOAD: usize = 64 << 20;
