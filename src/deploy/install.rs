@@ -17,7 +17,7 @@ use crate::source::{Source, Target, Wheel, install_uv, pypi};
 use crate::state::{Origin, Stage};
 use crate::system::Layout;
 use crate::system::accounts::{account, create_account, is_account_available};
-use crate::system::files::{APPS, create_directory, remove_file, switch_release, write_atomic};
+use crate::system::files::{APPS, create_directory, is_config_only, remove_file, switch_release, write_atomic};
 use crate::system::systemd::{check_unit_available, control, enable_units, run_hook, start_units, stop_units};
 
 impl Deployment {
@@ -127,7 +127,9 @@ impl Deployment {
             self.state.finish(None)?;
             return self.state.save(&self.directory);
         }
-        self.state.save(&self.directory)?;
+        if previous.is_some() {
+            self.state.save(&self.directory)?;
+        }
         let selected_by = if local.sources.is_some() {
             "local.yml"
         } else if wheel.manifest.sources.is_some() {
@@ -147,6 +149,15 @@ impl Deployment {
         let network = config.network.as_ref();
         self.reserve(layout.files.keys().cloned())?;
         self.preflight(&wheel, &layout, &summary, approval)?;
+        if previous.is_none() {
+            // Paths may have been occupied while the administrator was reviewing the prompts.
+            ensure!(!self.app.try_exists()?, "Installation path already occupied");
+            ensure!(!self.directory.try_exists()? || is_config_only(&self.directory)?,
+                "Incomplete installation requires inspection");
+            create_directory(Path::new(APPS), 0o700)?;
+            create_directory(&self.directory, 0o700)?;
+            create_directory(&self.app, 0o755)?;
+        }
         self.state.enter(&self.directory, Stage::EnvPrepare)?;
         let index = source.index().cloned().unwrap_or_default();
         install_uv(&index).with_reason(Reason::PackageInstallFailed)?;
@@ -265,13 +276,16 @@ pub fn up(target: Target, restore: Restore<'_>, overrides: Overrides, approval: 
     if new {
         ensure!(deployment.state.operations.is_empty(), "Incomplete installation requires inspection");
         ensure!(is_account_available(&deployment.name)?, "Account name already in use");
-        create_directory(Path::new(APPS), 0o700)?;
-        create_directory(&deployment.directory, 0o700)?;
-        create_directory(&deployment.app, 0o755)?;
     }
     deployment.state.begin(Origin::Cli, if new { "install" } else { "update" }, Some(wheel.version.clone()))?;
-    deployment.state.save(&deployment.directory)?;
+    if !new {
+        deployment.state.save(&deployment.directory)?;
+    }
     let approved = deployment.state.source.clone();
     let result = deployment.apply(wheel, &approved, backup, overrides, approval);
+    // Nothing belongs to this installation until all approvals have been granted.
+    if new && deployment.state.operation().is_ok_and(|operation| operation.stage == Stage::PkgValidate) {
+        return result;
+    }
     deployment.finalize(result)
 }

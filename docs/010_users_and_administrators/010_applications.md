@@ -16,7 +16,8 @@ The package must include a [UMA manifest](../020_developers/010_integration.md).
     publisher you trust.
 
 Review the package origin, update source and system files before answering
-`y`.
+`y`. If your session ends while UMA is waiting for confirmation,
+repeat the full command in an interactive terminal once the previous process exits.
 
 To set a port during installation, use
 `uma up pypi:myapp --set network.port=8080`.

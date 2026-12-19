@@ -18,6 +18,7 @@ UBUNTU_VERSION=26.04 tests/containers/run.sh sources index
 |---|---|
 | `uv` | Fall back to GitHub for uv only if the public PyPI download fails. |
 | `lifecycle` | Cancel, install, update, reject a downgrade and remove the application and UMA. |
+| `approval` | Interrupt either installation prompt and check that no application files or registry entries remain. |
 | `restore` | Restore data, settings and secrets before bootstrap and reject restores on updates. |
 | `network` | Apply settings offline, renew certificates and roll back failed restarts. |
 | `mdns` | Publish an application name and detect conflicts with simulated Avahi utilities. |

@@ -4,6 +4,7 @@ import json
 import os
 import pwd
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -161,6 +162,51 @@ esac
     assert calls.read_text().splitlines() == [primary, fallback]
     assert run(executable, "--version").startswith("uv 0.13.16")
     check_running("1.0")
+
+def test_approval(installed: Path) -> None:
+    command = ["uma", "up", installed]
+    # Changing the update policy requires the same terminal approval as a LAN bind.
+    interactive = [*command, "--set", "update=false"]
+    result = subprocess.run(interactive, input="y\n", text=True, capture_output=True, start_new_session=True, timeout=30)
+    assert result.returncode == 1 and "Settings require confirmation in a terminal" in result.stderr
+    assert not APP.exists() and not REGISTRY.exists()
+
+    for prompt in (b"Confirm [y/N]", b"Approve? [y/N]"):
+        master, slave = os.openpty()
+
+        with os.fdopen(master, "r+b", buffering=0) as terminal, os.fdopen(slave, "rb") as tty:
+
+            with subprocess.Popen(["setsid", "--ctty", *interactive], stdin=tty, stdout=tty, stderr=tty) as process:
+                try:
+
+                    if prompt.startswith(b"Approve"):
+                        terminal.write(b"y\n")
+
+                    output = b""
+
+                    while prompt not in output:
+                        assert select.select([terminal], [], [], 30)[0], output
+                        output += terminal.read(4096)
+
+                    assert not APP.exists() and not REGISTRY.exists()
+                    run(*command, error="Another operation is in progress")
+                finally:
+                    process.kill()
+
+        assert json.loads(run("uma", "diag"))["apps"] == {}
+        assert not APP.exists() and not REGISTRY.exists() and not UNIT.exists()
+
+    REGISTRY.mkdir()
+    local = REGISTRY / "local.yml"
+    local.write_text("update: false\n")
+    run(*command, answer="n\n", error="Cancelled")
+    assert list(REGISTRY.iterdir()) == [local] and local.read_text() == "update: false\n"
+    assert not APP.exists()
+
+    run(*command, answer="y\n")
+    check_running("1.0")
+    operation, = json.loads(run("uma", "diag", "reports"))["operations"]
+    assert operation["action"] == "install" and operation["status"] == "success"
 
 def test_restore(installed: Path, tmp_path: Path) -> None:
     backup = Path("/backup")
