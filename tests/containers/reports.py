@@ -32,6 +32,10 @@ def main() -> None:
         signal.pause()
 
     elif action == "bootstrap" and os.environ["REPORT_MODE"] == "restored":
+
+        if os.environ["REPORT_TOKEN"] != "Ab9_" * 16:
+            raise SystemExit(1)
+
         data = state / "data/ledger"
         data.write_text(data.read_text() + " migrated")
 

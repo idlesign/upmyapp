@@ -299,7 +299,7 @@ impl Deployment {
         let (uid, gid) = account(&self.name)?;
         ensure!(self.state.account_uid == Some(uid.as_raw()), "Service account changed");
         let env = self.app.join("generated/.candidate");
-        write_env(&env, &prepare_env(&wheel, &self.app, gid)?, gid)?;
+        write_env(&env, &prepare_env(&wheel, &self.app, gid, &backup)?, gid)?;
         let hooks = &wheel.manifest.update;
         if previous.is_some() {
             self.state.enter(&self.directory, Stage::HookCheck)?;

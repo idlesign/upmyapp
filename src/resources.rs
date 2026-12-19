@@ -11,6 +11,7 @@ use tempfile::tempdir_in;
 
 use crate::files::{ROOT, create_directory};
 use crate::manifest::{Generator, Hosts, is_valid_host, render};
+use crate::restore::Backup;
 use crate::source::Wheel;
 use crate::system::command;
 use crate::state::write_atomic;
@@ -102,7 +103,7 @@ fn create_secret(length: usize) -> Result<Vec<u8>> {
 }
 
 /// Prepare protected resources once. Never expose secret values to unit templates.
-pub(crate) fn prepare_env(wheel: &Wheel, app: &Path, group: Gid) -> Result<String> {
+pub(crate) fn prepare_env(wheel: &Wheel, app: &Path, group: Gid, backup: &Backup) -> Result<String> {
     let directory = app.join("generated");
     create_directory(&directory, 0o750)?;
     grant_read(&directory, group, 0o750)?;
@@ -112,7 +113,11 @@ pub(crate) fn prepare_env(wheel: &Wheel, app: &Path, group: Gid) -> Result<Strin
         match resource {
             Generator::Secret { length } => {
                 if !path.try_exists()? {
-                    write_atomic(&path, &create_secret(length.unwrap_or(64))?, 0o600)?;
+                    let secret = match backup.read_secret(name)? {
+                        Some(secret) => secret,
+                        None => create_secret(length.unwrap_or(64))?,
+                    };
+                    write_atomic(&path, &secret, 0o600)?;
                 }
                 ensure!(path.is_file(), "Expected an existing secret");
                 grant_read(&path, group, 0o640)?;

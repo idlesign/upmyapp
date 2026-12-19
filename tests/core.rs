@@ -271,7 +271,14 @@ fn rejects_invalid_restore_arguments_before_requesting_privileges() -> Result<()
         (vec!["pypi:reports", "--restore-env"], "Missing path"),
         (vec!["reports.whl", "--restore-state", "relative"], "absolute path"),
         (vec!["reports.whl", "--restore-env", "/first", "--restore-env", "/second"], "Duplicate option"),
-        (vec!["reports.whl", "--restore", "/backup"], "Usage:"),
+        (vec!["reports", "--restore", "/backup"], "new installation"),
+        (vec!["reports", "--restore-generated", "/backup"], "new installation"),
+        (vec!["reports.whl", "--restore", "relative"], "absolute path"),
+        (vec!["reports.whl", "--restore-generated"], "Missing path"),
+        (vec!["reports.whl", "--restore-generated", "/a", "--restore-generated", "/b"], "Duplicate option"),
+        (vec!["reports.whl", "--restore", "/backup", "--restore-env", "/env"], "cannot be combined"),
+        (vec!["reports.whl", "--restore-state", "/state", "--restore", "/backup"], "cannot be combined"),
+        (vec!["reports.whl", "--restore-other", "/backup"], "Usage:"),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_uma"))
             .current_dir(directory.path()).arg("up").args(arguments).output()?;

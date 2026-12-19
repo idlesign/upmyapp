@@ -62,7 +62,7 @@ bootstrap: true
         archive.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
         archive.writestr(f"{info}/entry_points.txt", "[console_scripts]\nreports = reports:main\n")
         archive.writestr(f"{assets}/uma.yml", manifest + hooks)
-        archive.writestr(f"{assets}/env.template", "REPORT_MODE=default\n")
+        archive.writestr(f"{assets}/env.template", "REPORT_MODE=default\nREPORT_TOKEN={{ token }}\n")
 
         for unit, content in units.items():
             archive.writestr(f"{assets}/services/{unit}", content)
@@ -165,12 +165,15 @@ esac
 def test_restore(installed: Path, tmp_path: Path) -> None:
     backup = Path("/backup")
     backup.mkdir(mode=0o700)
-    source = backup / "snapshot"
+    source = backup / "state"
     ledger = source / "data/ledger"
     ledger.parent.mkdir(parents=True)
     ledger.write_text("original")
-    env = backup / "settings"
+    env = backup / ".env.local"
     env.write_text("REPORT_MODE=restored\n")
+    generated = backup / "generated"
+    generated.mkdir(mode=0o750)
+    token = generated / "token"
     command = ["uma", "up", installed]
 
     run(*command, "--restore-env", tmp_path / "settings", error="Unprotected directory")
@@ -202,7 +205,25 @@ def test_restore(installed: Path, tmp_path: Path) -> None:
     run(*command, "--restore-env", env, answer="y\n", error="hard links")
     unsafe.unlink()
 
-    run(*command, "--restore-env", env, "--restore-state", source, answer="y\n")
+    os.chown(generated, old_uid, old_uid)
+    run(*command, "--restore-generated", generated, error="owned by root")
+    os.chown(generated, 0, 0)
+    token.symlink_to(env)
+    run(*command, "--restore", backup, answer="y\n", error="without following links")
+    token.unlink()
+    token.write_text("Ab9_" * 16 + "\n")
+    token.chmod(0o640)
+    run(*command, "--restore-generated", generated, answer="y\n", error="Invalid generated secret")
+    token.write_text("Ab9_" * 16)
+    os.chown(token, old_uid, old_uid)
+    run(*command, "--restore-generated", generated, answer="y\n", error="Unsafe owner or permissions")
+    assert not APP.exists() and not REGISTRY.exists()
+    os.chown(token, 0, old_uid)
+    (generated / ".env").write_text("REPORT_MODE=obsolete\n")
+    (generated / "obsolete").symlink_to(env)
+    (generated / "tls").mkdir()
+
+    run(*command, "--restore", backup, answer="y\n")
     pid = check_running("1.0", "restored")
     restored = APP / "state/data/ledger"
     assert restored.read_text() == "original migrated"
@@ -213,14 +234,37 @@ def test_restore(installed: Path, tmp_path: Path) -> None:
     local = APP / ".env.local"
     assert local.read_bytes() == env.read_bytes()
     assert local.stat().st_uid == 0 and local.stat().st_mode & 0o777 == 0o600
+    secrets = APP / "generated"
+    assert {item.name for item in secrets.iterdir()} == {".env", "token"}
+    restored_token = secrets / "token"
+    assert restored_token.read_bytes() == token.read_bytes()
+    assert restored_token.stat().st_uid == 0 and restored_token.stat().st_gid == pwd.getpwnam("reports").pw_gid
+    assert restored_token.stat().st_mode & 0o777 == 0o640
+    assert (secrets / ".env").read_text() == f"REPORT_MODE=default\nREPORT_TOKEN={token.read_text()}\n"
 
     before = run("uma", "diag", "reports")
+    run(*command, "--restore", backup, error="new installation")
+    run(*command, "--restore-generated", generated, error="new installation")
     run(*command, "--restore-state", source, error="new installation")
     run("uma", "up", create_wheel(tmp_path, "2.0"), "--restore-env", env, error="new installation")
     assert check_running("1.0", "restored") == pid
     assert run("uma", "diag", "reports") == before
     run("uma", "down", "reports", answer="y\n")
     assert ledger.read_text() == "original" and env.read_text() == "REPORT_MODE=restored\n"
+    assert token.read_text() == "Ab9_" * 16 and token.stat().st_gid == old_uid
+
+    run(*command, "--restore-env", env, "--restore-state", source, "--restore-generated", generated, answer="y\n")
+    check_running("1.0", "restored")
+    assert restored_token.read_bytes() == token.read_bytes()
+    run("uma", "down", "reports", answer="y\n")
+
+    token.unlink()
+    env.unlink()
+    run(*command, "--restore-env", env, error="Missing restore source")
+    run(*command, "--restore", backup, answer="y\n")
+    check_running("1.0")
+    assert not local.exists()
+    assert len(restored_token.read_bytes()) == 64
 
 def test_lifecycle(installed: Path, tmp_path: Path) -> None:
     version = json.loads(run("uma", "diag"))["uma"]

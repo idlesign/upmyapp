@@ -20,24 +20,34 @@ Review the package origin, update source and system files before answering
 
 ## Restore a backup on a new installation
 
-Use either option or both on a new installation:
+For a backup containing `state/`, `generated/` and optionally `.env.local`, run:
+
+```bash
+uma up pypi:myapp --restore /var/backups/myapp
+```
+
+For a partial restore or a different layout, replace `--restore` with any
+combination of these options:
 
 ```bash
 uma up pypi:myapp \
     --restore-state /var/backups/myapp/state \
-    --restore-env /var/backups/myapp/.env.local
+    --restore-env /var/backups/myapp/.env.local \
+    --restore-generated /var/backups/myapp/generated
 ```
 
-Before `bootstrap`, UMA copies the directory contents into `/opt/myapp/state/`
-and the settings file to `/opt/myapp/.env.local`. UMA assigns the copied data
-to the new service account and leaves the originals untouched.
+Before `bootstrap`, UMA copies the data to `state/` under the new service
+account and restores `.env.local`. From `generated/`, UMA restores only
+secrets declared by the current package. It creates missing secrets, renders
+`.env` and issues fresh TLS certificates. The backup stays unchanged.
 
 !!! warning
     Use a trusted snapshot. Check paths and database connections before installation.
 
     - The source `state` directory can retain its original owner. Everything inside
       must belong to that owner or `root`.
-    - The settings file and all parent directories of both sources must belong to `root`.
+    - `.env.local`, `generated/`, its secrets and all parent directories must
+      belong to `root`. Keep secrets at mode `0640` or `0600`.
     - Neither files nor directories may be writable by group or others.
       Links, special files and nested mounts are not supported.
 
@@ -48,7 +58,8 @@ to the new service account and leaves the originals untouched.
 
 ## Update an application
 
-Back up `/opt/myapp/state/` and any data `myapp` stores elsewhere.
+Back up `state/`, `generated/` and `.env.local` (if present) from `/opt/myapp/`,
+along with any data `myapp` stores elsewhere.
 
 Some applications let you install updates through their web interface.
 To update from the terminal, use the **application name**:

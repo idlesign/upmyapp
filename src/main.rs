@@ -13,7 +13,8 @@ use upmyapp::{Reason, api, maintenance, source::Target};
 
 const HELP: &str = "Usage:
   uma up <pypi:distribution[==version] | pypi:https://host/simple/distribution[==version] | file.whl>
-         [--restore-state /directory] [--restore-env /file] (new installations only)
+         [--restore /directory | --restore-state /directory --restore-env /file --restore-generated /directory]
+         (new installations only; individual restore options can be used separately)
   uma up <application>
   uma stop <application>
   uma start <application>
@@ -64,8 +65,13 @@ fn run() -> Result<()> {
             for pair in options.chunks(2) {
                 let [option, path] = pair else { bail!("Missing path for {}", pair[0]) };
                 let slot = match *option {
+                    "--restore" => {
+                        ensure!(options.len() == 2, "--restore cannot be combined with other restore options");
+                        &mut restore.directory
+                    }
                     "--restore-state" => &mut restore.state,
                     "--restore-env" => &mut restore.env,
+                    "--restore-generated" => &mut restore.generated,
                     _ => bail!("{HELP}"),
                 };
                 ensure!(slot.is_none(), "Duplicate option: {option}");

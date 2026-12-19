@@ -11,6 +11,8 @@ use crate::files::protected_file;
 use crate::reason::{Reason, WithReason};
 use crate::source::Sources;
 
+pub(crate) const SECRET_LENGTH: std::ops::RangeInclusive<usize> = 32..=4096;
+
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Local {
@@ -169,7 +171,7 @@ impl Manifest {
                 "Reserved resource name");
             match generator {
                 Generator::Secret { length } => {
-                    ensure!((32..=4096).contains(&length.unwrap_or(64)), "Invalid secret length");
+                    ensure!(SECRET_LENGTH.contains(&length.unwrap_or(64)), "Invalid secret length");
                 }
                 Generator::Certificate { hosts: Hosts::Auto(value) } => ensure!(value == "auto", "Invalid hosts"),
                 Generator::Certificate { hosts: Hosts::Explicit(values) } => {

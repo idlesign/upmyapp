@@ -5,28 +5,33 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
+use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, OFlag, OpenHow, ResolveFlag, openat2};
 use nix::unistd::{Gid, Uid, chown};
 
 use crate::files::{ROOT, secure_directory};
+use crate::manifest::SECRET_LENGTH;
 use crate::state::write_atomic;
 
 /// Optional inputs for a new installation, never for a running deployment.
 #[derive(Default)]
 pub struct Restore<'a> {
+    pub directory: Option<&'a Path>,
     pub state: Option<&'a Path>,
     pub env: Option<&'a Path>,
+    pub generated: Option<&'a Path>,
 }
 
 #[derive(Default)]
 pub(crate) struct Backup {
     state: Option<File>,
     env: Option<String>,
+    generated: Option<File>,
 }
 
 // Pin the object without opening devices or blocking on FIFOs. Reopen only
 // checked regular files via the descriptor, not via a replaceable filename.
-fn open_source(parent: Option<&File>, path: &Path) -> Result<File> {
+fn open_optional(parent: Option<&File>, path: &Path) -> Result<Option<File>> {
     let mut resolve = ResolveFlag::RESOLVE_NO_SYMLINKS;
     if parent.is_some() {
         resolve |= ResolveFlag::RESOLVE_NO_XDEV | ResolveFlag::RESOLVE_BENEATH;
@@ -38,13 +43,29 @@ fn open_source(parent: Option<&File>, path: &Path) -> Result<File> {
         Some(directory) => openat2(directory, path, flags),
         None => openat2(AT_FDCWD, path, flags),
     };
+    if matches!(descriptor, Err(Errno::ENOENT)) {
+        return Ok(None);
+    }
     let file = File::from(descriptor.context("Cannot open restore source without following links")?);
     ensure!(file.metadata()?.mode() & 0o022 == 0, "Restore inputs must not be writable by group or others");
-    Ok(file)
+    Ok(Some(file))
+}
+
+fn open_source(parent: Option<&File>, path: &Path) -> Result<File> {
+    open_optional(parent, path)?.with_context(|| format!("Missing restore source: {}", path.display()))
 }
 
 fn pinned_path(source: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", source.as_raw_fd()))
+}
+
+fn open_directory(path: &Path, app: &Path) -> Result<File> {
+    let source = open_source(None, path)?;
+    ensure!(source.metadata()?.is_dir(), "Expected a restore directory: {}", path.display());
+    let origin = fs::read_link(pinned_path(&source))?;
+    ensure!(!app.starts_with(&origin) && !origin.starts_with(app) && !origin.starts_with(ROOT),
+        "Restore source overlaps the installation");
+    Ok(source)
 }
 
 fn open_regular(source: &File) -> Result<File> {
@@ -79,19 +100,29 @@ fn copy_directory(source: &File, destination: &Path, source_uid: u32, uid: Uid, 
 
 impl Restore<'_> {
     pub(crate) fn requested(&self) -> bool {
-        self.state.is_some() || self.env.is_some()
+        self.directory.is_some() || self.state.is_some() || self.env.is_some() || self.generated.is_some()
     }
 
     pub(crate) fn open(&self, app: &Path) -> Result<Backup> {
-        let state = self.state.map(|path| open_source(None, path)).transpose()?;
-        if let Some(source) = &state {
-            ensure!(source.metadata()?.is_dir(), "Expected a directory for --restore-state");
-            let origin = fs::read_link(pinned_path(source))?;
-            ensure!(!app.starts_with(&origin) && !origin.starts_with(app) && !origin.starts_with(ROOT),
-                "Restore source overlaps the installation");
+        let (state, generated, env) = if let Some(root) = self.directory {
+            ensure!(self.state.is_none() && self.generated.is_none() && self.env.is_none(),
+                "--restore cannot be combined with other restore options");
+            (
+                Some(open_directory(&root.join("state"), app)?),
+                Some(open_directory(&root.join("generated"), app)?),
+                open_optional(None, &root.join(".env.local"))?,
+            )
+        } else {
+            (
+                self.state.map(|path| open_directory(path, app)).transpose()?,
+                self.generated.map(|path| open_directory(path, app)).transpose()?,
+                self.env.map(|path| open_source(None, path)).transpose()?,
+            )
+        };
+        if let Some(source) = &generated {
+            ensure!(source.metadata()?.uid() == 0, "Generated directory must be owned by root");
         }
-        let env = if let Some(path) = self.env {
-            let source = open_source(None, path)?;
+        let env = if let Some(source) = env {
             ensure!(source.metadata()?.uid() == 0, "Environment file must be owned by root");
             let file = open_regular(&source)?;
             let mut env = String::new();
@@ -102,20 +133,33 @@ impl Restore<'_> {
         } else {
             None
         };
-        Ok(Backup { state, env })
+        Ok(Backup { state, env, generated })
     }
 }
 
 impl Backup {
-    pub(crate) fn initialize(self, app: &Path, uid: Uid, gid: Gid) -> Result<()> {
+    pub(crate) fn read_secret(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let Some(directory) = &self.generated else { return Ok(None) };
+        let Some(source) = open_optional(Some(directory), Path::new(name))? else { return Ok(None) };
+        let metadata = source.metadata()?;
+        ensure!(metadata.uid() == 0 && metadata.mode() & 0o007 == 0, "Unsafe owner or permissions for secret {name}");
+        let mut secret = Vec::new();
+        open_regular(&source)?.take(*SECRET_LENGTH.end() as u64 + 1).read_to_end(&mut secret)?;
+        ensure!(SECRET_LENGTH.contains(&secret.len()) && secret.len() as u64 == metadata.len()
+            && secret.iter().all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(byte)),
+            "Invalid generated secret: {name}");
+        Ok(Some(secret))
+    }
+
+    pub(crate) fn initialize(&self, app: &Path, uid: Uid, gid: Gid) -> Result<()> {
         let state = app.join("state");
         // Keep the entire tree inaccessible to the service account until copying finishes.
         DirBuilder::new().mode(0o700).create(&state)?;
-        if let Some(source) = self.state {
-            copy_directory(&source, &state, source.metadata()?.uid(), uid, gid)
+        if let Some(source) = &self.state {
+            copy_directory(source, &state, source.metadata()?.uid(), uid, gid)
                 .context("Cannot restore application state")?;
         }
-        if let Some(env) = self.env {
+        if let Some(env) = &self.env {
             write_atomic(&app.join(".env.local"), env.as_bytes(), 0o600)?;
         }
         chown(&state, Some(uid), Some(gid))?;
