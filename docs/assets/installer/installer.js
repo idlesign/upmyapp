@@ -13,8 +13,15 @@
   const command = readme.querySelector("#installer-command");
   const template = document.getElementById("installer-template").textContent.trim() + "\n";
 
-  function render() {
+  let customDistribution = Boolean(distribution.value);
+
+  function render(event) {
     const name = app.value.trim();
+    if (event?.target === distribution) {
+      customDistribution = Boolean(distribution.value.trim());
+    } else if (!customDistribution) {
+      distribution.value = name;
+    }
     const project = distribution.value.trim() || name;
     const repository = repo.value.trim();
     distribution.placeholder = name || "myapp";

@@ -10,7 +10,7 @@ if needed, then your package from PyPI. Updates use the configured source.
 <div id="installer" hidden>
   <div class="installer-fields">
     <label>Application name
-      <input id="installer-app" required placeholder="myapp" spellcheck="false" autocapitalize="off">
+      <input id="installer-app" required value="myapp" placeholder="myapp" spellcheck="false" autocapitalize="off">
       <small>From <code>name</code> in <code>uma.yml</code></small>
     </label>
     <label>PyPI distribution
@@ -18,7 +18,7 @@ if needed, then your package from PyPI. Updates use the configured source.
       <small>Defaults to the application name</small>
     </label>
     <label>GitHub repository
-      <input id="installer-repo" placeholder="owner/repo" spellcheck="false" autocapitalize="off">
+      <input id="installer-repo" value="your-org/myapp" placeholder="owner/repo" spellcheck="false" autocapitalize="off">
       <small>Optional, for the README command</small>
     </label>
   </div>
