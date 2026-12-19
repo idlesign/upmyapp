@@ -19,11 +19,8 @@ default to loopback. For LAN access, use an IP assigned to the server:
 uma configure myapp --set network.bind=192.168.1.15 --set network.port=8443
 ```
 
-Open `https://192.168.1.15:8443`.
-
-!!! warning "Protect the CA private key"
-    Verify the origin of `/opt/uma/pki/ca.crt` before trusting it on each client.
-    Never share `/opt/uma/pki/ca.key`.
+[Trust the UMA CA](#trust-the-uma-ca) on each client, then open
+`https://192.168.1.15:8443`.
 
 For a separate name, install `avahi-daemon` and `avahi-utils`, start Avahi
 and run:
@@ -65,6 +62,43 @@ Remove the `network` section and apply again to restore package defaults.
 `https: auto` enables TLS outside loopback, where HTTP is not allowed.
 `hosts: auto` selects the app name with mDNS, otherwise the bind IP
 (plus `localhost` on loopback).
+
+### Trust the UMA CA
+
+Close your browsers. On a Debian-based client, replace the SSH login and
+run this in Bash as your desktop user. It updates system trust, Chrome/Chromium
+and all Firefox profiles found in the standard locations.
+
+!!! warning
+    Compare the fingerprint with `sudo openssl x509 -in /opt/uma/pki/ca.crt -noout -sha256 -fingerprint`
+    on the server console. Never share `/opt/uma/pki/ca.key`.
+
+```bash
+(
+set -eo pipefail
+server=admin@192.168.1.15
+ca=$(mktemp)
+trap 'rm -f -- "$ca"' EXIT
+ssh -t "$server" 'set -C; sudo cat /opt/uma/pki/ca.crt > uma-ca.crt'
+ssh "$server" 'cat uma-ca.crt && rm -- uma-ca.crt' | openssl x509 -out "$ca"
+openssl x509 -in "$ca" -noout -sha256 -fingerprint
+read -rp "Fingerprints match? [y/N] " answer
+[[ $answer == y ]] || exit 1
+
+sudo apt install ca-certificates libnss3-tools
+sudo install -m 0644 "$ca" /usr/local/share/ca-certificates/uma-ca.crt
+sudo update-ca-certificates
+
+chrome="$HOME/.local/share/pki/nssdb"
+if [[ -f "$HOME/.pki/nssdb/cert9.db" ]]; then chrome="$HOME/.pki/nssdb"; fi
+mkdir -p "$chrome"
+for db in "$chrome" "$HOME"/{.mozilla,.config/mozilla}/firefox/* \
+          "$HOME"/{snap/firefox/common,.var/app/org.mozilla.firefox}/.mozilla/firefox/*; do
+    [[ $db == "$chrome" || -f "$db/cert9.db" ]] || continue
+    certutil -A -d "sql:$db" -n "UMA local CA" -t "C,," -i "$ca"
+done
+)
+```
 
 ## Override application settings
 

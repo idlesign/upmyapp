@@ -150,7 +150,8 @@ All components share one environment. Administrators can
 [override individual values](../010_users_and_administrators/020_administration.md#override-application-settings).
 
 !!! warning
-    Never ship real credentials in a package. To let clients trust the local CA,
+    Never ship real credentials in a package. To let clients
+    [trust the UMA CA](../010_users_and_administrators/020_administration.md#trust-the-uma-ca),
     distribute only `/opt/uma/pki/ca.crt`, never the CA's private key.
 
 ## Custom systemd units
