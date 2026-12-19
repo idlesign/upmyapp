@@ -63,7 +63,7 @@ Remove the `network` section and apply again to restore package defaults.
 `hosts: auto` selects the app name with mDNS, otherwise the bind IP
 (plus `localhost` on loopback).
 
-### Trust the UMA CA
+### Trust the UMA Certificates for apps {#trust-the-uma-ca}
 
 Close your browsers. On a Debian-based client, replace the SSH login and
 run this in Bash as your desktop user. It updates system trust, Chrome/Chromium
