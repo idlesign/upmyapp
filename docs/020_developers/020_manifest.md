@@ -40,6 +40,12 @@ to the component name for `cmd` and the application name for hooks. Use a
 list of strings for a complete command, including the executable. UMA looks
 it up in the release's `bin/` directory. Only hooks accept `true`.
 
+!!! tip "Service isolation"
+    Services generated from `cmd` run as `myapp` user/group with a private `/dev` and
+    can create only Unix, IPv4 and IPv6 sockets. Use a
+    [custom unit](#custom-systemd-units) if you need hardware access, other
+    socket families, new namespaces or real-time scheduling.
+
 ## Service readiness
 
 UMA generates `myapp.service` for the main component and

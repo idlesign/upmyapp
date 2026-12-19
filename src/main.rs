@@ -12,22 +12,6 @@ use nix::unistd::Uid;
 use upmyapp::deploy::{self, Approval, Restore, ServiceAction};
 use upmyapp::{Reason, api, configure, maintenance, network::Overrides, services, source::Target};
 
-const HELP: &str = "Usage:
-  uma up <pypi:distribution[==version] | pypi:https://host/simple/distribution[==version] | file.whl>
-         [--restore /directory | --restore-state /directory --restore-env /file --restore-generated /directory]
-         (new installations only; individual restore options can be used separately)
-         [--set key=value ...]
-  uma up <application> [--set key=value ...]
-  uma configure <application> [--set key=value ...]
-  uma stop <application>
-  uma start <application>
-  uma restart <application>
-  uma down <application>
-  uma diag [application]
-  uma validate <uma.yml | file.whl>
-  uma self-update
-  uma self-remove";
-
 struct Terminal;
 
 impl Approval for Terminal {
@@ -53,6 +37,7 @@ impl Approval for Terminal {
 }
 
 fn run() -> Result<()> {
+    let usage = include_str!("templates/usage.txt").trim_end();
     let arguments = std::env::args_os().skip(1)
         .map(|value| value.into_string().map_err(|_| anyhow::anyhow!("Expected UTF-8 arguments")))
         .collect::<Result<Vec<_>>>()?;
@@ -61,7 +46,7 @@ fn run() -> Result<()> {
     let mut settings = Vec::new();
     match parts.as_slice() {
         [] | ["--help" | "-h"] => {
-            println!("UMA is a lightweight upstaller for self-hosted applications.\n\n{HELP}");
+            println!("UMA is a lightweight upstaller for self-hosted applications.\n\n{usage}");
             return Ok(());
         }
         ["--version"] => {
@@ -92,7 +77,7 @@ fn run() -> Result<()> {
                     "--restore-state" => &mut restore.state,
                     "--restore-env" => &mut restore.env,
                     "--restore-generated" => &mut restore.generated,
-                    _ => bail!("{HELP}"),
+                    _ => bail!("{usage}"),
                 };
                 ensure!(slot.is_none(), "Duplicate option: {option}");
                 let path = Path::new(path);
@@ -124,7 +109,7 @@ fn run() -> Result<()> {
             let socket = io::stdin().as_fd().try_clone_to_owned()?;
             return api::serve(name, socket.into());
         }
-        _ => bail!("{HELP}"),
+        _ => bail!("{usage}"),
     }
     let overrides = Overrides::parse(&settings)?;
     if !Uid::effective().is_root() {
@@ -145,7 +130,7 @@ fn run() -> Result<()> {
             return Ok(());
         }
         ["self-remove"] => maintenance::remove(&mut Terminal)?,
-        _ => bail!("{HELP}"),
+        _ => bail!("{usage}"),
     }
     println!("Operation completed.");
     Ok(())

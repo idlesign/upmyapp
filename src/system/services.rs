@@ -13,41 +13,9 @@ pub use crate::network::mdns::verify_mdns;
 const TIMER: &str = "uma-renew.timer";
 const MDNS: &str = "uma-mdns@.service";
 const UNITS: [(&str, &str); 3] = [
-    ("uma-renew.service", "[Unit]
-Description=Renew UMA application certificates
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/uma _renew
-"),
-    (TIMER, "[Unit]
-Description=Check UMA application certificates daily
-[Timer]
-OnCalendar=daily
-Persistent=yes
-[Install]
-WantedBy=timers.target
-"),
-    (MDNS, "[Unit]
-Description=Publish the UMA name for %i
-After=avahi-daemon.service %i.service
-Wants=avahi-daemon.service
-BindsTo=%i.service
-PartOf=%i.service
-[Service]
-Type=exec
-User=uma-mdns
-Group=uma-mdns
-PrivateTmp=yes
-RestrictSUIDSGID=yes
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-EnvironmentFile=/opt/uma/apps/%i/mdns.env
-ExecStart=/usr/bin/avahi-publish -f -a -R ${HOST} ${ADDRESS}
-ExecStartPost=/usr/local/bin/uma _verify-mdns ${HOST} ${ADDRESS}
-[Install]
-WantedBy=%i.service
-"),
+    ("uma-renew.service", include_str!("templates/uma-renew.service")),
+    (TIMER, include_str!("templates/uma-renew.timer")),
+    (MDNS, include_str!("templates/uma-mdns@.service")),
 ];
 
 fn install_units(units: &[(&str, &str)]) -> Result<()> {

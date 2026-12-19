@@ -1,0 +1,3 @@
+Install {distribution} {version} as {app}?
+Package from: {origin}
+Update source: {source} ({selected_by})

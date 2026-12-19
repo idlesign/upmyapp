@@ -45,8 +45,9 @@ impl Deployment {
         }
         let mut changes = String::new();
         if let Some(settings) = &network && self.state.network != network {
-            changes.push_str(&format!("Bind: {}:{}\nHosts: {}\nHTTPS: {}\nmDNS: {}\n",
-                settings.bind, settings.port, settings.hosts.join(", "), settings.https, settings.mdns));
+            changes.push_str(&format!(include_str!("templates/network.txt"),
+                bind = settings.bind, port = settings.port, hosts = settings.hosts.join(", "),
+                https = settings.https, mdns = settings.mdns));
         }
         if self.state.network != network && network.as_ref().is_some_and(|settings| !settings.bind.is_loopback()) {
             changes.push_str("This application will be reachable over the network.\n");

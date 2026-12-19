@@ -1,0 +1,29 @@
+[Unit]
+Description=UMA: {app} ({component})
+After=network.target
+[Service]
+Type={service_type}
+User={app}
+Group={app}
+WorkingDirectory=/opt/{app}
+ExecStart=/opt/{app}/bin/{executable} {parameters}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+ReadWritePaths=/opt/{app}/state
+UMask=0077
+[Install]
+WantedBy=multi-user.target

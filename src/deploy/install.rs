@@ -90,7 +90,7 @@ impl Deployment {
         };
         if layout.hashes() != self.state.resources ||
             serde_json::to_value(old_generators)? != serde_json::to_value(&wheel.manifest.generate)? {
-            let mut description = format!("{summary}\nManaged system resources:\n");
+            let mut description = format!("{summary}Managed system resources:\n");
             for (path, content) in &layout.files {
                 description.push_str(&format!("{path}\n"));
                 if !path.starts_with("/usr/share/icons/") {
@@ -137,11 +137,12 @@ impl Deployment {
         } else {
             "installation"
         };
-        let summary = format!("Install {} {} as {}?\nPackage from: {}\nUpdate source: {} ({selected_by})",
-            wheel.distribution, wheel.version, self.name, wheel.origin.label(), source.label());
+        let summary = format!(include_str!("templates/install.txt"),
+            distribution = wheel.distribution, version = wheel.version, app = self.name,
+            origin = wheel.origin.label(), source = source.label(), selected_by = selected_by);
         if previous.is_some() && (approved != &source || approved != &wheel.origin
             || self.state.distribution != wheel.distribution) {
-            approval.confirm(&format!("{summary}\nPreviously approved: {} ({}). Approve source change?",
+            approval.confirm(&format!("{summary}Previously approved: {} ({}). Approve source change?",
                 approved.label(), self.state.distribution))?;
         }
         let layout = Layout::build(&wheel.manifest, &wheel.resources).with_reason(Reason::PackageInvalidManifest)?;

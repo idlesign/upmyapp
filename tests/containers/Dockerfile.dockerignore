@@ -4,6 +4,7 @@
 !build.rs
 !src/
 !src/**/*.rs
+!src/**/templates/**
 !tests/*.rs
 !install.sh
 !tests/containers/*.py

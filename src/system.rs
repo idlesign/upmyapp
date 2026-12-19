@@ -68,11 +68,9 @@ impl Layout {
                 let parameters = arguments[1..].iter().map(|value| quote(value)).collect::<Vec<_>>().join(" ");
                 let base = if name == app { name.clone() } else { format!("{app}-{name}") };
                 let service_type = if component.exec { "exec" } else { "notify" };
-                let content = format!("[Unit]\nDescription=UMA: {app} ({name})\nAfter=network.target\n\
-                    [Service]\nType={service_type}\nUser={app}\nGroup={app}\nWorkingDirectory=/opt/{app}\n\
-                    ExecStart=/opt/{app}/bin/{executable} {parameters}\nRestart=on-failure\nRestartSec=5\n\
-                    NoNewPrivileges=yes\nPrivateTmp=yes\nProtectHome=yes\nProtectSystem=strict\n\
-                    ReadWritePaths=/opt/{app}/state\nUMask=0077\n[Install]\nWantedBy=multi-user.target\n");
+                let content = format!(include_str!("system/templates/component.service"),
+                    app = app, component = name, service_type = service_type,
+                    executable = executable, parameters = parameters);
                 layout.add_unit(app, format!("{base}.service"), content)?;
             } else {
                 let base = component.service.as_ref().unwrap_or(name);
@@ -103,22 +101,20 @@ impl Layout {
             };
             layout.files.insert(format!("{directory}/{relative}"), content.clone());
         }
-        layout.files.insert(format!("{SYSTEMD}/uma-{app}.socket"), format!(
-            "[Socket]\nListenStream=/run/uma/{app}.sock\nSocketUser=root\nSocketGroup={app}\n\
-            SocketMode=0660\nAccept=yes\nMaxConnections=16\n[Install]\nWantedBy=sockets.target\n").into_bytes());
-        layout.files.insert(format!("{SYSTEMD}/uma-{app}@.service"), format!(
-            "[Service]\nExecStart={BINARY} _serve {app}\nStandardInput=socket\n\
-            StandardOutput=journal\nStandardError=journal\nPrivateTmp=yes\nProtectHome=yes\n").into_bytes());
+        let socket = format!(include_str!("system/templates/api.socket"), app = app);
+        let service = format!(include_str!("system/templates/api@.service"), app = app, binary = BINARY);
+        layout.files.insert(format!("{SYSTEMD}/uma-{app}.socket"), socket.into_bytes());
+        layout.files.insert(format!("{SYSTEMD}/uma-{app}@.service"), service.into_bytes());
         Ok(layout)
     }
 
     fn add_unit(&mut self, app: &str, name: String, mut content: String) -> Result<()> {
         ensure!(!self.units.contains(&name), "Duplicate unit");
         ensure!(!content.contains('\0') && !content.trim_end().ends_with('\\'), "Invalid unit contents");
-        content.push_str(&format!("\n[Unit]\nConditionPathExists=!/opt/{app}/.blocked\n"));
+        content.push('\n');
+        content.push_str(&format!(include_str!("system/templates/condition.conf"), app = app));
         if name.ends_with(".service") {
-            content.push_str(&format!("[Service]\nEnvironmentFile=-/opt/{app}/generated/.env\n\
-                EnvironmentFile=-/opt/{app}/.env.local\nEnvironment=UMA_SOCKET=/run/uma/{app}.sock\n"));
+            content.push_str(&format!(include_str!("system/templates/environment.conf"), app = app));
         }
         self.files.insert(format!("{SYSTEMD}/{name}"), content.into_bytes());
         self.units.push(name);

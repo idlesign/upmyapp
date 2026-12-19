@@ -29,7 +29,7 @@ pub(crate) fn set_mdns(app: &str, network: Option<&Network>) -> Result<()> {
     let unit = format!("uma-mdns@{app}.service");
     let path = Path::new(APPS).join(app).join("mdns.env");
     if let Some(settings) = network.filter(|settings| settings.mdns) {
-        let data = format!("HOST={}\nADDRESS={}\n", app_host(app), settings.bind);
+        let data = format!(include_str!("templates/mdns.env"), host = app_host(app), address = settings.bind);
         write_atomic(&path, data.as_bytes(), 0o600)?;
         control(&["enable", &unit])?;
     } else if path.try_exists()? {

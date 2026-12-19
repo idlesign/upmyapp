@@ -1,0 +1,20 @@
+[Unit]
+Description=Publish the UMA name for %i
+After=avahi-daemon.service %i.service
+Wants=avahi-daemon.service
+BindsTo=%i.service
+PartOf=%i.service
+[Service]
+Type=exec
+User=uma-mdns
+Group=uma-mdns
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+EnvironmentFile=/opt/uma/apps/%i/mdns.env
+ExecStart=/usr/bin/avahi-publish -f -a -R ${HOST} ${ADDRESS}
+ExecStartPost=/usr/local/bin/uma _verify-mdns ${HOST} ${ADDRESS}
+[Install]
+WantedBy=%i.service

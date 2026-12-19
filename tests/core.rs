@@ -46,7 +46,7 @@ components:
 }
 
 #[test]
-fn selects_service_readiness_per_component() -> Result<()> {
+fn applies_service_restrictions_in_both_readiness_modes() -> Result<()> {
     let manifest = Manifest::parse(br#"
 name: reports
 components:
@@ -59,6 +59,14 @@ components:
     for (name, expected) in [("reports", "notify"), ("reports-worker", "notify"), ("reports-importer", "exec")] {
         let unit = std::str::from_utf8(&layout.files[&format!("/etc/systemd/system/{name}.service")])?;
         assert!(unit.contains(&format!("\nType={expected}\n")), "{name}");
+        for directive in [
+            "PrivateDevices=yes", "ProtectControlGroups=yes", "ProtectKernelLogs=yes",
+            "ProtectKernelModules=yes", "ProtectKernelTunables=yes", "RestrictNamespaces=yes",
+            "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "RestrictRealtime=yes",
+            "LockPersonality=yes", "SystemCallArchitectures=native",
+        ] {
+            assert!(unit.lines().any(|line| line == directive), "{name}: missing {directive}");
+        }
     }
     Ok(())
 }
@@ -76,6 +84,8 @@ fn associates_related_units_and_rejects_resource_escape() -> Result<()> {
     let service = std::str::from_utf8(&layout.files["/etc/systemd/system/sanex.service"])?;
     assert!(service.contains("ExecStart=/opt/sanex/bin/sanex service"));
     assert!(!service.contains("Type="));
+    assert!(!service.contains("PrivateDevices="));
+    assert!(!service.contains("RestrictAddressFamilies="));
     assert!(layout.files.contains_key("/usr/share/icons/sample.png"));
 
     files.insert("icons/../../etc/other".into(), Vec::new());

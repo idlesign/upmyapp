@@ -1,0 +1,7 @@
+[Unit]
+Description=Check UMA application certificates daily
+[Timer]
+OnCalendar=daily
+Persistent=yes
+[Install]
+WantedBy=timers.target

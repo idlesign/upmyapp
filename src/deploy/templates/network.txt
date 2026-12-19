@@ -1,0 +1,4 @@
+Bind: {bind}:{port}
+Hosts: {hosts}
+HTTPS: {https}
+mDNS: {mdns}

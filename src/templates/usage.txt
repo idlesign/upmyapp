@@ -1,0 +1,15 @@
+Usage:
+  uma up <pypi:distribution[==version] | pypi:https://host/simple/distribution[==version] | file.whl>
+         [--restore /directory | --restore-state /directory --restore-env /file --restore-generated /directory]
+         (new installations only; individual restore options can be used separately)
+         [--set key=value ...]
+  uma up <application> [--set key=value ...]
+  uma configure <application> [--set key=value ...]
+  uma stop <application>
+  uma start <application>
+  uma restart <application>
+  uma down <application>
+  uma diag [application]
+  uma validate <uma.yml | file.whl>
+  uma self-update
+  uma self-remove

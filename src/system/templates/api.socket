@@ -1,0 +1,9 @@
+[Socket]
+ListenStream=/run/uma/{app}.sock
+SocketUser=root
+SocketGroup={app}
+SocketMode=0660
+Accept=yes
+MaxConnections=16
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,7 @@
+[Service]
+ExecStart={binary} _serve {app}
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+PrivateTmp=yes
+ProtectHome=yes
