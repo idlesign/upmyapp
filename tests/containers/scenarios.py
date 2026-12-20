@@ -191,6 +191,30 @@ esac
     assert run(executable, "--version").startswith("uv 0.13.16")
     check_running("1.0")
 
+def test_accounts(installed: Path) -> None:
+    # Desktop installations can have the NSS module but no configured SSSD responder.
+    run("dpkg", "-i", "/fixture/libnss-sss.deb")
+    command = ["uma", "up", installed]
+
+    # A responder refusing connections is not the same as a missing socket.
+    endpoint = Path("/var/lib/sss/pipes/nss")
+    endpoint.parent.mkdir(parents=True, exist_ok=True)
+    with socket.socket(socket.AF_UNIX) as responder:
+        responder.bind(str(endpoint))
+        run(*command, error="Cannot look up service user reports: ECONNREFUSED")
+    endpoint.unlink()
+
+    run("groupadd", "reports")
+    run(*command, error="Account name already in use")
+    run("groupdel", "reports")
+    run("useradd", "--no-user-group", "--no-create-home", "reports")
+    run(*command, error="Account name already in use")
+    run("userdel", "reports")
+    assert not APP.exists() and not REGISTRY.exists()
+
+    run(*command, answer="y\n")
+    check_running("1.0")
+
 def test_approval(installed: Path) -> None:
     command = ["uma", "up", installed]
     # Changing the update policy requires the same terminal approval as a LAN bind.

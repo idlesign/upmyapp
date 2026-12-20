@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use nix::errno::Errno;
 use nix::unistd::{Gid, Group, Uid, User};
 
 use super::command;
@@ -10,8 +11,21 @@ use super::files::{ROOT, protected_file, write_atomic};
 
 const PUBLISHER: &str = "uma-mdns";
 
+// NSS can return ENOENT instead of an empty result when the SSSD socket is absent.
+// Only accept it before useradd, never when verifying an existing account.
+fn is_name_available<T>(lookup: nix::Result<Option<T>>) -> nix::Result<bool> {
+    match lookup {
+        Ok(None) | Err(Errno::ENOENT) => Ok(true),
+        Ok(Some(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn is_account_available(name: &str) -> Result<bool> {
-    Ok(User::from_name(name)?.is_none() && Group::from_name(name)?.is_none())
+    if !is_name_available(User::from_name(name)).with_context(|| format!("Cannot look up service user {name}"))? {
+        return Ok(false);
+    }
+    is_name_available(Group::from_name(name)).with_context(|| format!("Cannot look up service group {name}"))
 }
 
 pub(crate) fn account(name: &str) -> Result<(Uid, Gid)> {

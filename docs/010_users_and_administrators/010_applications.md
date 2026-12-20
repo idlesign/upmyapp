@@ -15,6 +15,9 @@ The package must include a [UMA manifest](../020_developers/010_integration.md).
     Custom units can run privileged commands. Only approve files from a
     publisher you trust.
 
+    If you use a directory service, make sure it is reachable before installing.
+    Otherwise a new local service account could hide a directory account with the same name.
+
 Review the package origin, update source and system files before answering
 `y`. If your session ends while UMA is waiting for confirmation,
 repeat the full command in an interactive terminal once the previous process exits.

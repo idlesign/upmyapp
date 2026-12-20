@@ -1,9 +1,10 @@
 ARG UBUNTU_VERSION=24.04
 FROM ubuntu:${UBUNTU_VERSION} AS system
+WORKDIR /fixture
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     avahi-daemon avahi-utils ca-certificates curl dbus openssl python3-pytest systemd-sysv \
+    && apt-get download libnss-sss && mv libnss-sss_*.deb libnss-sss.deb \
     && rm -rf /var/lib/apt/lists/*
-WORKDIR /fixture
 RUN curl -qfsSL --proto '=https' https://github.com/astral-sh/uv/releases/download/0.13.16/uv-x86_64-unknown-linux-gnu.tar.gz -o uv.tar.gz \
     && echo "26978cb79bfc8ce241cbe9d991003bd83a261c4e585d54c8a02901ee4783f806  uv.tar.gz" | sha256sum -c - \
     && tar -xzOf uv.tar.gz uv-x86_64-unknown-linux-gnu/uv > uv-0.13.16 && chmod 755 uv-0.13.16
