@@ -545,7 +545,7 @@ def test_lifecycle(installed: Path, tmp_path: Path) -> None:
     newer = create_wheel(tmp_path, "2.0", hooks="update: {after: true}\n")
     run("uma", "up", newer)
     check_running("2.0", "local")
-    assert (APP / "state/after").read_text() == "2.0"
+    assert (APP / "state/update-after").read_text() == "2.0"
     assert (APP / "generated/token").stat().st_ino == token
     assert not (APP / "releases/1.0").exists()
     updated_at = request_api("diag")["updated_at"]
@@ -636,7 +636,7 @@ def test_recovery(installed: Path, tmp_path: Path) -> None:
     run("uma", "up", broken, error="Action after failed")
 
     diag = json.loads(run("uma", "diag", "reports"))
-    assert (APP / "state/before").read_text() == "3.0"
+    assert (APP / "state/update-before").read_text() == "3.0"
     assert "operation_recovery_required" in diag["restrictions"]["update"]
     assert diag["operations"][0]["stage"] == "hook_after"
     assert diag["operations"][0]["result"]["error"] == "operation_hook_failed"

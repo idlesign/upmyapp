@@ -55,6 +55,27 @@ components:
 }
 
 #[test]
+fn expands_update_hooks_without_rewriting_explicit_commands() -> Result<()> {
+    let hooks = Manifest::parse(br#"
+name: reports
+components: {reports: {cmd: serve}}
+update: {check: true, before: true, after: true}
+"#)?.update;
+    assert_eq!(hooks.check.unwrap().expand("reports", "check")?, ["reports", "check"]);
+    assert_eq!(hooks.before.unwrap().expand("reports", "before")?, ["reports", "update-before"]);
+    assert_eq!(hooks.after.unwrap().expand("reports", "after")?, ["reports", "update-after"]);
+
+    let manifest = Manifest::parse(br#"
+name: ledger
+components: {ledger: {cmd: serve}}
+update: {before: [ledger, before, --quiet], after: prepare}
+"#)?;
+    assert_eq!(manifest.update.before.unwrap().expand("ledger", "before")?, ["ledger", "before", "--quiet"]);
+    assert_eq!(manifest.update.after.unwrap().expand("ledger", "after")?, ["ledger", "prepare"]);
+    Ok(())
+}
+
+#[test]
 fn applies_service_restrictions_in_both_readiness_modes() -> Result<()> {
     let manifest = Manifest::parse(br#"
 name: reports

@@ -28,12 +28,19 @@ For example, `"0.1.0"` allows UMA 0.1.0 or later, regardless of build date.
 
 ## Commands
 
+With `true`, UMA runs the application with the hook name as its argument.
+Only `update.before` and `update.after` add the `update-` prefix.
+
 | Declaration | Command or result |
 |---|---|
 | `cmd: serve` under `myapp` | `myapp serve` |
 | `cmd: [myapp, worker, --queue, daily]` | `myapp worker --queue daily` |
 | `bootstrap: true` | `myapp bootstrap` |
+| `check: true` under `update` | `myapp check` |
+| `before: true` under `update` | `myapp update-before` |
+| `after: true` under `update` | `myapp update-after` |
 | `check: validate` under `update` | `myapp validate` |
+| `uninstall: true` | `myapp uninstall` |
 
 A string is **one argument**, not a shell command. The executable defaults
 to the component name for `cmd` and the application name for hooks. Use a

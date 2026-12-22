@@ -115,6 +115,9 @@ impl Action {
     /// Expand a command without invoking a shell or splitting arguments.
     pub fn expand(&self, owner: &str, action: &str) -> Result<Vec<String>> {
         let arguments = match self {
+            Self::Named(true) if matches!(action, "before" | "after") => {
+                vec![owner.to_owned(), format!("update-{action}")]
+            }
             Self::Named(true) if action != "cmd" => vec![owner.to_owned(), action.to_owned()],
             Self::Named(_) => bail!("Expected true for a lifecycle action"),
             Self::Argument(argument) => vec![owner.to_owned(), argument.clone()],
