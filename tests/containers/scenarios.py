@@ -228,7 +228,9 @@ def test_approval(installed: Path) -> None:
 
         with os.fdopen(master, "r+b", buffering=0) as terminal, os.fdopen(slave, "rb") as tty:
 
-            with subprocess.Popen(["setsid", "--ctty", *interactive], stdin=tty, stdout=tty, stderr=tty) as process:
+            with subprocess.Popen(
+                ["setsid", "--ctty", *interactive], stdin=tty, stdout=tty, stderr=tty, env={**os.environ, "TERM": "xterm"},
+            ) as process:
                 try:
 
                     if prompt.startswith(b"Approve"):
@@ -240,6 +242,8 @@ def test_approval(installed: Path) -> None:
                         assert select.select([terminal], [], [], 30)[0], output
                         output += terminal.read(4096)
 
+                    assert b"\r\x1b[2K" in output and b"Validating package..." in output
+                    assert b"\x1b" not in output[output.index(b"Apply settings to reports?"):]
                     assert not APP.exists() and not REGISTRY.exists()
                     run(*command, error="Another operation is in progress")
                 finally:
@@ -398,7 +402,9 @@ def test_network(installed: Path) -> None:
     assert updated != pid
     run(*pair)
     assert check_running("1.0") == updated
-    run("uma", "up", wheel, "--set", "network.port=8444", answer="y\n")
+    result = run("uma", "up", wheel, "--set", "network.port=8444", answer="y\n")
+    assert result == "✓ Configuration updated for reports (1.0)\n"
+    assert run("uma", "up", wheel, "--set", "network.port=8444") == "✓ reports is already up to date (1.0)\n"
     assert cert.read_bytes() == original and "REPORT_PORT=8444\n" in env.read_text()
 
     local.write_text("network: {https: true, hosts: [reports.local], port: 8445}\n")
@@ -526,14 +532,14 @@ def test_lifecycle(installed: Path, tmp_path: Path) -> None:
     assert re.fullmatch(r"\d+\.\d+\.\d+\+[0-9]{10}", version)
     assert run("uma", "--version").strip() == f"uma {version}"
 
-    run("uma", "up", installed, answer="n\n", error="Cancelled")
+    assert not run("uma", "up", installed, answer="n\n", error="Cancelled")
     assert not APP.exists() and not REGISTRY.exists()
 
-    run("uma", "up", installed, answer="y\n")
+    assert run("uma", "up", installed, answer="y\n") == "✓ Installed reports 1.0\n"
     pid = check_running("1.0")
     assert (APP / "state/bootstrap").read_text() == "1.0"
     run("uma", "self-remove", error="Remove all registered applications first")
-    run("uma", "up", installed)
+    assert run("uma", "up", installed) == "✓ reports is already up to date (1.0)\n"
     assert check_running("1.0") == pid
     unchanged = request_api("diag")
     assert unchanged["updated_at"] is None
@@ -543,7 +549,13 @@ def test_lifecycle(installed: Path, tmp_path: Path) -> None:
     (APP / ".env.local").write_text("REPORT_MODE=local\n")
     token = (APP / "generated/token").stat().st_ino
     newer = create_wheel(tmp_path, "2.0", hooks="update: {after: true}\n")
-    run("uma", "up", newer)
+    result = subprocess.run(["uma", "up", newer], text=True, capture_output=True, timeout=60, check=True)
+    assert result.stdout == "✓ Updated reports: 1.0 → 2.0\n"
+    assert "\x1b" not in result.stderr
+    assert result.stderr.splitlines() == [
+        "Validating package...", "Preparing environment...", "Installing packages...", "Stopping services...",
+        "Switching release...", "Running post-update hook...", "Starting services...",
+    ]
     check_running("2.0", "local")
     assert (APP / "state/update-after").read_text() == "2.0"
     assert (APP / "generated/token").stat().st_ino == token
@@ -828,12 +840,14 @@ esac
         local.unlink()
         run(*command, "gh:org/lib@feature/test")
         assert check_running("1.0") == pid
-        run(*command, f"gh:org/lib@{second}", answer="y\n")
+        result = run(*command, f"gh:org/lib@{second}", answer="y\n")
+        assert f"org/lib@{first[:8]}" in result and f"org/lib@{second[:8]}" in result
         assert check_running("1.0") != pid
         assert not old.exists()
         assert request_api("diag")["revisions"]["org/lib"] == second
 
-        run("uma", "up", "reports")
+        result = run("uma", "up", "reports")
+        assert result.startswith("✓ Updated reports: 1.0 [") and result.endswith(" → 1.0\n")
         assert "revisions" not in request_api("diag")
         assert (APP / "current").resolve() == APP / "releases/1.0"
         check_running("1.0")
@@ -892,6 +906,13 @@ def test_index(installed: Path, tmp_path: Path) -> None:
         assert diag["updated_at"] is not None
         check = wait_for_operation(request_api("update", check_only=True)["id"])["operations"][0]
         assert check["result"] == {"version_new": None, "error": None, "msg": None}
+        # The index still lists 2.0, but its wheel is no longer available.
+        incoming.unlink()
+        result = subprocess.run(["uma", "up", "reports"], text=True, capture_output=True, timeout=60, check=True)
+        assert result.stdout == "✓ reports is already up to date (2.0)\n"
+        assert result.stderr == "Checking for updates (installed: 2.0)...\n"
+        assert run("uma", "up", "reports", "--set", "update=true") == "✓ Configuration updated for reports (2.0)\n"
+        assert wait_for_operation(request_api("update")["id"])["operations"][0]["status"] == "success"
         assert request_api("diag")["updated_at"] == diag["updated_at"]
 
 def test_index_auth(installed: Path, tmp_path: Path) -> None:

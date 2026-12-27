@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use pep440_rs::{Version, VersionSpecifiers};
 use zip::ZipArchive;
 
-use super::{Index, Source, Target, local, lockfile, normalize_distribution, pypi};
+use super::{Index, Source, Target, local, lockfile, normalize_distribution};
 use crate::manifest::Manifest;
 use crate::reason::{Reason, WithReason};
 use crate::system::command;
@@ -36,7 +36,9 @@ impl Wheel {
             Target::Registered(_) => bail!("Expected a resolved source"),
             Target::GitHub(github) => github.load(),
             Target::Local(path) => local::load(path),
-            Target::PyPi { package, version, index } => pypi::load(package, version.as_ref(), index),
+            Target::PyPi { package, version, index } => {
+                index.load_wheel(package, &index.resolve(package, version.as_ref())?)
+            }
         }
     }
 

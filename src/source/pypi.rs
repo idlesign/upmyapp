@@ -77,6 +77,16 @@ impl Index {
     }
 
     pub(crate) fn resolve(&self, package: &str, requested: Option<&Version>) -> Result<Candidate> {
+        if self.is_public() {
+            let release = Release::fetch(package, requested).with_reason(Reason::SourceUnavailable)?;
+            let artifact = release.urls.into_iter()
+                .min_by_key(|item| !item.filename.ends_with("-none-any.whl"))
+                .context("No wheel for this release")?;
+            let sha256 = artifact.digests.get("sha256").context("Missing wheel SHA-256")?.clone();
+            return Ok(Candidate {
+                filename: artifact.filename, version: release.info.version, url: Url::parse(&artifact.url)?, sha256,
+            });
+        }
         let page = self.page(package)?;
         let data = self.fetch(&page, 32 << 20).with_reason(Reason::SourceUnavailable)?;
         self.select(package, requested, &data).with_reason(Reason::SourceUnavailable)
@@ -126,9 +136,23 @@ impl Index {
     }
 
     pub(crate) fn download(&self, candidate: &Candidate) -> Result<Vec<u8>> {
-        let bytes = self.fetch(&candidate.url, 256 << 20).with_reason(Reason::DownloadFailed)?;
+        let bytes = if self.is_public() {
+            ensure!(candidate.url.as_str().starts_with("https://files.pythonhosted.org/"), "Unexpected wheel host");
+            download(candidate.url.as_str(), 256 << 20)
+        } else {
+            self.fetch(&candidate.url, 256 << 20)
+        }.with_reason(Reason::DownloadFailed)?;
         ensure!(digest(&bytes) == candidate.sha256, Reason::DownloadChecksumMismatch.error("Wheel checksum mismatch"));
         Ok(bytes)
+    }
+
+    /// Fetch exactly the artifact selected during the version check.
+    pub(crate) fn load_wheel(&self, package: &str, candidate: &Candidate) -> Result<Wheel> {
+        let data = self.download(candidate)?;
+        let wheel = Wheel::parse(&candidate.filename, data, Source::PyPi { index: self.clone() })?;
+        ensure!(wheel.distribution == package && wheel.version == candidate.version,
+            "Wheel does not match the requested project");
+        Ok(wheel)
     }
 }
 
@@ -203,14 +227,6 @@ impl Release {
     }
 }
 
-pub(crate) fn resolve_version(index: &Index, package: &str, requested: Option<&Version>) -> Result<Version> {
-    if index.is_public() {
-        Ok(Release::fetch(package, requested).with_reason(Reason::SourceUnavailable)?.info.version)
-    } else {
-        Ok(index.resolve(package, requested)?.version)
-    }
-}
-
 pub(super) fn parse(requirement: &str) -> Result<Target> {
     let (project, version) = match requirement.split_once("==") {
         Some((project, version)) => (project, Some(version.parse().map_err(|_| anyhow::anyhow!("Invalid PyPI version"))?)),
@@ -226,26 +242,4 @@ pub(super) fn parse(requirement: &str) -> Result<Target> {
         (project, Index::default())
     };
     Ok(Target::PyPi { package: normalize_distribution(package)?, version, index })
-}
-
-pub(super) fn load(package: &str, version: Option<&Version>, index: &Index) -> Result<Wheel> {
-    let (filename, expected, data) = if index.is_public() {
-        let release = Release::fetch(package, version).with_reason(Reason::SourceUnavailable)?;
-        let artifact = release.urls.into_iter()
-            .min_by_key(|item| !item.filename.ends_with("-none-any.whl"))
-            .context("No wheel for this release")?;
-        ensure!(artifact.url.starts_with("https://files.pythonhosted.org/"), "Unexpected wheel host");
-        let data = download(&artifact.url, 256 << 20).with_reason(Reason::DownloadFailed)?;
-        ensure!(artifact.digests.get("sha256") == Some(&digest(&data)),
-            Reason::DownloadChecksumMismatch.error("Wheel checksum mismatch"));
-        (artifact.filename, release.info.version, data)
-    } else {
-        let artifact = index.resolve(package, version)?;
-        let data = index.download(&artifact)?;
-        (artifact.filename, artifact.version, data)
-    };
-    let wheel = Wheel::parse(&filename, data, Source::PyPi { index: index.clone() })?;
-    ensure!(wheel.distribution == package && wheel.version == expected,
-        "Wheel does not match the requested project");
-    Ok(wheel)
 }

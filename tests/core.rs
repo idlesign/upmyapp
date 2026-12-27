@@ -256,7 +256,7 @@ fn keeps_ten_operations_per_action_and_blocks_unconfirmed_recovery() -> Result<(
     assert_eq!(loaded.operations[0].result.error, Some(Reason::OperationInterrupted));
     let failure = serde_json::to_value(&loaded.operations[0])?;
     assert_eq!(failure["status"], "failed");
-    assert_eq!(failure["stage"], "pkg_download");
+    assert_eq!(failure["stage"], "src_check");
     assert!(failure["started_at"].as_str().is_some_and(|time| time.ends_with('Z')));
     assert_eq!(failure["result"], serde_json::json!({
         "version_new": null, "error": "operation_interrupted", "msg": "Interrupted"

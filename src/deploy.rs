@@ -15,18 +15,21 @@ use anyhow::{Context, Result, ensure};
 use crate::manifest::{Local, validate_name};
 use crate::network::mdns;
 use crate::reason::Reason;
-use crate::state::State;
+use crate::state::{Stage, State};
 use crate::system::accounts::{account, remove_account};
 use crate::system::files::{APPS, digest, is_config_only, lock, remove_file, secure_directory};
 use crate::system::systemd::{start_units, stop_units};
 use resources::check_file;
 
-pub use install::up;
+pub use install::{Change, Progress, UpResult, up};
 pub use remove::down;
 pub use restore::Restore;
 
 /// Interactive installs report system changes; API requests always refuse them.
 pub trait Approval {
+    /// Report ongoing work separately from prompts and diagnostics.
+    fn progress(&mut self, _event: Progress<'_>) {}
+
     fn confirm(&mut self, description: &str) -> Result<()>;
 
     /// Noninteractive callers cannot approve network or policy changes.
@@ -108,7 +111,13 @@ impl Deployment {
         self.app.join("releases").join(id)
     }
 
-    fn finalize(&mut self, result: Result<()>) -> Result<()> {
+    fn enter(&mut self, stage: Stage, approval: &mut dyn Approval) -> Result<()> {
+        self.state.enter(&self.directory, stage)?;
+        approval.progress(Progress::Stage(stage));
+        Ok(())
+    }
+
+    fn finalize<T>(&mut self, result: Result<T>) -> Result<T> {
         if let Err(error) = &result {
             self.fail(Reason::from_error(error), &error.to_string())?;
             if self.state.version.is_none() && !self.state.recovery_required {

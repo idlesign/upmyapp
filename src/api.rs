@@ -249,7 +249,9 @@ pub fn serve(name: &str, stream: UnixStream) -> Result<()> {
     drop(stream);
     match work {
         Some(Work::Check(mut deployment, version)) => deployment.check_update(version.as_ref())?,
-        Some(Work::Update(mut deployment, version)) => deployment.update(version, Default::default(), &mut NoApproval)?,
+        Some(Work::Update(mut deployment, version)) => {
+            deployment.update(version, Default::default(), &mut NoApproval)?;
+        }
         None => (),
     }
     delivery

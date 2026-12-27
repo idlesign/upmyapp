@@ -153,7 +153,7 @@ impl State {
             status: "running".into(),
             stage: match action {
                 "update_check" => Stage::SrcCheck,
-                "update" if target.is_none() => Stage::PkgDownload,
+                "update" if target.is_none() => Stage::SrcCheck,
                 "remove" => Stage::PkgRemove,
                 _ => Stage::PkgValidate,
             },

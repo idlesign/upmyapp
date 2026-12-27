@@ -82,8 +82,14 @@ If `uma diag myapp` shows `"source_url": null`, supply a newer package instead:
 uma up ./myapp-1.1-py3-none-any.whl
 ```
 
-UMA skips reinstalling the same regular release but still applies settings.
-Downgrades are rejected.
+`uma up myapp` checks the index first. If the installed version is current
+and the source hasn't changed, UMA skips the wheel download but still
+applies settings. Downgrades are rejected.
+
+The current step appears on one line in a terminal. When redirected,
+progress goes to standard error, one line per step. The final message on
+standard output shows the old and new versions or tells you that only
+settings changed or that the application is already up to date.
 
 If the update fails, see [Troubleshoot an update](030_troubleshooting.md).
 

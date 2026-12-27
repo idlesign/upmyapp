@@ -1,40 +1,19 @@
-use std::fs::OpenOptions;
-use std::io::{self, BufRead, BufReader, Write};
+mod terminal;
+
+use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use nix::sys::stat::{Mode, umask};
 use nix::unistd::Uid;
 
-use upmyapp::deploy::{self, Approval, Restore, ServiceAction};
+use upmyapp::deploy::{self, Restore, ServiceAction};
 use upmyapp::{Reason, api, configure, maintenance, network::Overrides, services, source::Target};
 
-struct Terminal;
-
-impl Approval for Terminal {
-    fn confirm_settings(&mut self, description: &str) -> Result<()> {
-        let mut tty = OpenOptions::new().read(true).write(true).open("/dev/tty")
-            .map_err(|_| anyhow::anyhow!("Settings require confirmation in a terminal"))?;
-        write!(tty, "{description}Confirm [y/N] ")?;
-        tty.flush()?;
-        let mut reply = String::new();
-        BufReader::new(tty).read_line(&mut reply)?;
-        ensure!(matches!(reply.trim(), "y" | "yes"), Reason::OperationCancelled.error("Cancelled"));
-        Ok(())
-    }
-
-    fn confirm(&mut self, description: &str) -> Result<()> {
-        eprint!("{description} [y/N] ");
-        io::stderr().flush()?;
-        let mut reply = String::new();
-        io::stdin().read_line(&mut reply)?;
-        ensure!(matches!(reply.trim(), "y" | "yes"), Reason::OperationCancelled.error("Cancelled"));
-        Ok(())
-    }
-}
+use terminal::Terminal;
 
 fn run() -> Result<()> {
     let usage = include_str!("templates/usage.txt").trim_end();
@@ -127,19 +106,31 @@ fn run() -> Result<()> {
     }
     maintenance::verify_installation()?;
     match parts.as_slice() {
-        ["up", ..] => deploy::up(installation.ok_or_else(|| anyhow::anyhow!("Missing target"))?,
-            restore, overrides, &mut Terminal)?,
-        ["configure", name, ..] => configure::configure(name, overrides, &mut Terminal)?,
+        ["up", ..] => {
+            let target = installation.context("Missing target")?;
+            let failure = match &target {
+                Target::Registered(name) => format!("Failed to update {name}"),
+                _ => "Failed to install or update application".to_owned(),
+            };
+            let result = deploy::up(target, restore, overrides, &mut Terminal::default());
+            let outcome = match result {
+                Err(error) if Reason::from_error(&error) == Reason::OperationCancelled => return Err(error),
+                result => result.context(failure)?,
+            };
+            println!("{}", terminal::describe_result(&outcome));
+            return Ok(());
+        }
+        ["configure", name, ..] => configure::configure(name, overrides, &mut Terminal::default())?,
         ["stop", name] => deploy::manage_services(name, ServiceAction::Stop)?,
         ["start", name] => deploy::manage_services(name, ServiceAction::Start)?,
         ["restart", name] => deploy::manage_services(name, ServiceAction::Restart)?,
-        ["down", name] => deploy::down(name, &mut Terminal)?,
+        ["down", name] => deploy::down(name, &mut Terminal::default())?,
         ["self-update"] => {
             let version = maintenance::update()?;
             println!("UMA: {} -> {version}", upmyapp::VERSION);
             return Ok(());
         }
-        ["self-remove"] => maintenance::remove(&mut Terminal)?,
+        ["self-remove"] => maintenance::remove(&mut Terminal::default())?,
         _ => bail!("{usage}"),
     }
     println!("Operation completed.");

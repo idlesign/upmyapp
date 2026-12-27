@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Approval, Deployment};
+use super::{Approval, Change, Deployment, Progress};
 use super::resources::{check_file, prepare_env, write_env};
 use super::restore::Backup;
 use crate::manifest::{Local, Manifest};
@@ -21,14 +21,15 @@ pub(super) struct Configuration {
 }
 
 impl Configuration {
-    pub(super) fn persist(&self, directory: &Path) -> Result<()> {
+    pub(super) fn persist(&self, directory: &Path) -> Result<bool> {
         if let Some(contents) = &self.local {
             let path = directory.join("local.yml");
             if !path.try_exists()? || fs::read(&path)? != contents.as_bytes() {
                 write_atomic(&path, contents.as_bytes(), 0o600)?;
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -69,8 +70,8 @@ impl Deployment {
         })
     }
 
-    fn save_configuration(&mut self, config: Configuration) -> Result<()> {
-        config.persist(&self.directory)?;
+    fn save_configuration(&mut self, config: Configuration, restarted: bool) -> Result<Change> {
+        let saved = config.persist(&self.directory)?;
         let mut committed = self.state.clone();
         committed.network = config.network;
         committed.checkpoint = None;
@@ -78,26 +79,28 @@ impl Deployment {
         committed.finish(None)?;
         committed.save(&self.directory)?;
         self.state = committed;
-        self.clean_backup()
+        self.clean_backup()?;
+        Ok(if saved || restarted { Change::Configured } else { Change::Unchanged })
     }
 
-    pub(super) fn configure_installed(&mut self, request: Option<(Overrides, &mut dyn Approval)>) -> Result<()> {
+    pub(super) fn configure_installed(&mut self, request: Option<(Overrides, &mut dyn Approval)>) -> Result<Change> {
         ensure!(self.state.version.is_some(), "Incomplete installation");
         let (uid, gid) = account(&self.name)?;
         ensure!(self.state.account_uid == Some(uid.as_raw()), "Service account changed");
         let manifest = Manifest::parse(&fs::read(self.directory.join("uma.yml"))?)?;
         ensure!(manifest.name == self.name, "Manifest application name changed");
         let renew_only = request.is_none();
-        let config = if let Some((overrides, approval)) = request {
-            self.plan_configuration(&manifest, &self.state.units, Local::load(&self.directory)?, overrides, approval)?
+        let (config, mut observer) = if let Some((overrides, approval)) = request {
+            let config = self.plan_configuration(&manifest, &self.state.units, Local::load(&self.directory)?, overrides, approval)?;
+            (config, Some(approval))
         } else {
             // A timer must not apply unapproved changes in local.yml.
-            Configuration { network: self.state.network.clone(), local: None }
+            (Configuration { network: self.state.network.clone(), local: None }, None)
         };
         let network = config.network.as_ref();
         let certs = Certificates::prepare(&self.app, gid, &manifest, network)?;
         if renew_only && !certs.changed() {
-            return Ok(());
+            return Ok(Change::Unchanged);
         }
         mdns::prepare_mdns(network)?;
         let env = self.app.join("generated/.env");
@@ -111,7 +114,7 @@ impl Deployment {
         };
         if !certs.changed() && current == rendered && config.network == self.state.network {
             mdns::check_publication(&self.name, network)?;
-            return self.save_configuration(config);
+            return self.save_configuration(config, false);
         }
         for (path, expected) in &self.state.resources {
             check_file(Path::new(path), Some(expected))?;
@@ -121,6 +124,9 @@ impl Deployment {
         let active = checkpoint.active_services();
         let previous = checkpoint.units.clone();
         self.state.enter(&self.directory, Stage::SvcStop)?;
+        if let Some(approval) = &mut observer {
+            approval.progress(Progress::Stage(Stage::SvcStop));
+        }
         write_atomic(&self.app.join(".blocked"), b"", 0o600)?;
         stop_units(&active)?;
         certs.install(&self.app)?;
@@ -128,10 +134,13 @@ impl Deployment {
         mdns::set_mdns(&self.name, network)?;
         self.state.operation()?.stage = Stage::SvcStart;
         self.state.save(&self.directory)?;
+        if let Some(approval) = observer {
+            approval.progress(Progress::Stage(Stage::SvcStart));
+        }
         remove_file(&self.app.join(".blocked"))?;
         start_units(&active, &previous)?;
         mdns::check_publication(&self.name, network)?;
-        self.save_configuration(config)
+        self.save_configuration(config, true)
     }
 }
 
@@ -141,7 +150,8 @@ pub fn configure(name: &str, overrides: Overrides, approval: &mut dyn Approval) 
     ensure!(deployment.state.version.is_some(), "Incomplete installation");
     deployment.state.begin(Origin::Cli, "configure", None)?;
     let result = deployment.configure_installed(Some((overrides, approval)));
-    deployment.finalize(result)
+    deployment.finalize(result)?;
+    Ok(())
 }
 
 /// Renew certificates independently, so one unavailable application cannot block others.
@@ -160,7 +170,8 @@ pub fn renew() -> Result<()> {
             }
             deployment.state.begin(Origin::Cli, "configure", None)?;
             let result = deployment.configure_installed(None);
-            deployment.finalize(result)
+            deployment.finalize(result)?;
+            Ok(())
         })();
         if let Err(error) = result {
             failed.push(format!("{name}: {error}"));
